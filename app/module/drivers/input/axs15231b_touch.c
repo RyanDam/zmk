@@ -49,12 +49,21 @@ LOG_MODULE_REGISTER(axs15231b_touch, CONFIG_INPUT_LOG_LEVEL);
 #define FREEZE_SAME_FRAMES 200
 #define FREEZE_SOFT_TRIES 2
 #define FREEZE_RECOVERY_MAX 4
+/* A freeze this far from the last one restarts the recovery budget: the cap
+ * exists to stop a dead chip looping over seconds, not to punish a day of
+ * isolated engine latches. */
+#define FREEZE_REARM_MS (10 * 60 * 1000)
 
-/* Press freshness: a live engine streams a fresh valid point on almost every
- * poll, a latched one echoes stale frames after the finger lifts — so a press
- * with no fresh point for PRESS_FRESH_MS is over. 5 missed polls: more than a
- * glitch costs (~2), far less than any real hold. */
-#define PRESS_FRESH_MS 50
+/* Press freshness: on this panel the num=0 release frame is frequently lost
+ * (bench: every lift needed this timer — releases fire at threshold+1 poll,
+ * once per tap). A press with no VALID frame arriving for PRESS_FRESH_MS is
+ * therefore over; keep it short or the stuck press swallows the NEXT tap
+ * (2000 ms made touch feel dead; 50 ms felt responsive but released inside
+ * the rare >2 Poll glitch burst while held). Do NOT key on reply CONTENT:
+ * the engine's frame-counter bytes freeze during a motionless hold
+ * (measured, run 6), so identical frames still arriving mean "held", and
+ * content-based freshness starves every real press. */
+#define PRESS_FRESH_MS 150
 
 static const uint8_t axs_touch_request[AXS_TOUCH_REQUEST_LEN] = {
     0xB5,
@@ -93,6 +102,7 @@ struct axs15231b_touch_data {
     int64_t last_point_ms;
     unsigned int dead_frames;
     unsigned int stale_releases;
+    int64_t last_freeze_ms;
 };
 
 INPUT_TOUCH_STRUCT_CHECK(struct axs15231b_touch_config);
@@ -118,6 +128,18 @@ static void axs15231b_touch_process(const struct device *dev) {
     uint8_t resp[AXS_TOUCH_DATA_LEN];
     int err;
 
+    /* "Giving up" latches recovering=true to stay silent; after a long clean
+     * stretch, unlock so an isolated latch hours later can still be fixed. */
+    if (data->recovering && data->last_freeze_ms &&
+        k_uptime_get() - data->last_freeze_ms > FREEZE_REARM_MS) {
+        data->recovering = false;
+        data->recoveries = 0;
+        data->same_count = 0;
+        data->dead_frames = 0;
+        data->have_frame = false;
+        LOG_INF("touch freeze budget re-armed");
+    }
+
     err = axs15231b_touch_read(dev, resp);
     if (err) {
         if (err != -EIO || !data->last_ok) {
@@ -141,8 +163,10 @@ static void axs15231b_touch_process(const struct device *dev) {
      * A latch is a frozen reply with an implausible point count (>2), or a
      * frozen reply while a press is reported — then the num=0 release frame
      * never arrives. Idle silence (num=0, nothing pressed) is normal. */
-    if (data->have_frame && memcmp(data->last_frame, resp, sizeof(data->last_frame)) == 0 &&
-        (resp[1] > AXS_TOUCH_MAX_POINTS || data->touched)) {
+    bool frame_same =
+        data->have_frame && memcmp(data->last_frame, resp, sizeof(data->last_frame)) == 0;
+
+    if (frame_same && (resp[1] > AXS_TOUCH_MAX_POINTS || data->touched)) {
         data->same_count++;
     } else {
         data->same_count = 0;
@@ -207,14 +231,23 @@ static void axs15231b_touch_process(const struct device *dev) {
             input_report_key(dev, INPUT_BTN_TOUCH, 0, true, K_NO_WAIT);
         }
 
+        /* The cap guards a dead chip looping over seconds. A freeze isolated
+         * by minutes is an engine latch the watchdog demonstrably fixes:
+         * re-arm so a day of rare latches cannot exhaust the budget and leave
+         * touch permanently unrecovered. */
+        if (data->last_freeze_ms && k_uptime_get() - data->last_freeze_ms > FREEZE_REARM_MS) {
+            data->recoveries = 0;
+        }
+        data->last_freeze_ms = k_uptime_get();
+
         if (data->recoveries < FREEZE_RECOVERY_MAX) {
             data->recoveries++;
             LOG_WRN("touch mailbox frozen (%u same, %u dead frames) - panel recovery %u/%u",
                     data->same_count, data->dead_frames, data->recoveries, FREEZE_RECOVERY_MAX);
             axs15231b_touch_recover(dev, data->recoveries > FREEZE_SOFT_TRIES);
         } else {
-            LOG_ERR("touch mailbox still frozen after %u recoveries - giving up (display "
-                    "refresh would still recover it)",
+            LOG_ERR("touch mailbox still frozen after %u recoveries - giving up until "
+                    "re-arm (display refresh would still recover it)",
                     FREEZE_RECOVERY_MAX);
         }
     }
@@ -225,6 +258,16 @@ static void axs15231b_touch_work_handler(struct k_work *work) {
 
     axs15231b_touch_process(data->dev);
 }
+
+/* Own workqueue, not sysworkq: a latched mailbox stalls one I2C read up to
+ * ~300 ms (bench-measured) and hard recovery sleeps — sysworkq is cooperative
+ * here and shared with ZMK/settings work that must not wait behind a frozen
+ * touch panel. Preemptive 7 sits below the LVGL flush thread (6). */
+#define AXS_TOUCH_WQ_PRIO K_PRIO_PREEMPT(7)
+#define AXS_TOUCH_WQ_STACK_SIZE 2048
+
+K_THREAD_STACK_DEFINE(axs_touch_wq_stack, AXS_TOUCH_WQ_STACK_SIZE);
+static struct k_work_q axs_touch_work_q;
 
 /* Panel to re-initialise on a freeze, if this build has one. */
 #if IS_ENABLED(CONFIG_AXS15231B)
@@ -262,7 +305,7 @@ static void axs15231b_touch_recover(const struct device *dev, bool hard) {
 static void axs15231b_touch_timer_handler(struct k_timer *timer) {
     struct axs15231b_touch_data *data = CONTAINER_OF(timer, struct axs15231b_touch_data, timer);
 
-    k_work_submit(&data->work);
+    k_work_submit_to_queue(&axs_touch_work_q, &data->work);
 }
 
 static int axs15231b_touch_init(const struct device *dev) {
@@ -276,6 +319,10 @@ static int axs15231b_touch_init(const struct device *dev) {
 
     data->dev = dev;
     k_work_init(&data->work, axs15231b_touch_work_handler);
+    k_work_queue_init(&axs_touch_work_q);
+    k_work_queue_start(&axs_touch_work_q, axs_touch_wq_stack,
+                       K_THREAD_STACK_SIZEOF(axs_touch_wq_stack), AXS_TOUCH_WQ_PRIO, NULL);
+    k_thread_name_set(&axs_touch_work_q.thread, "axs_touch");
     k_timer_init(&data->timer, axs15231b_touch_timer_handler, NULL);
     k_timer_start(&data->timer, K_MSEC(AXS_TOUCH_POLL_PERIOD_MS), K_MSEC(AXS_TOUCH_POLL_PERIOD_MS));
 
