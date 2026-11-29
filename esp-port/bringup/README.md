@@ -37,6 +37,7 @@ the workspace root, then `./flash.sh tab1a`. Wiring + expectations:
 | h03 (I2S audio) | `tab1a-devkit.overlay` + `tab1a-devkit.conf` | final-board peripheral harness (4-key matrix, WS2812 chase, I2S tone, VBAT ADC); probes in `app/src/tab1a/`. Validated driver-side 2026-11-21 (h01 closed) — it is now the vehicle for h03/h04 |
 | | `tab1a-devkit-i2sdbg.conf` | same overlay with `I2S`/`DMA` at DBG (the `trigger(START) → -EIO` trap, see runbook) |
 | h05 (touch INT) | `tab1a-touchdbg.conf` | puts the on-glass touch readout back (`CONFIG_ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH`): raw x/y + swipe verdict chip, plus a dot-under-finger page with the controller's watchdog counters |
+| a17 (display lag / refresh strategy) | — bench cleaned up 2026-11-29 | measured matrix (baseline/flush-thread/DIRECT/80 MHz + live touch→paint windows) concluded: shipped shape is FULL_REFRESH + DOUBLE_VDB + **FLUSH_THREAD(prio 6)** @ 40 MHz (now in `zmk-config` cobantab1a.conf); DIRECT rendering is compile-blocked with software rotation (`BUILD_ASSERT` in `axs15231b.c`); DT 80 MHz corrupts on glass (bus-integrity qualification = open follow-up). Instruments (`CONFIG_ZMK_DISPLAY_PERF`, `tabperf`/`busbench`, `tab1a-perf-*.conf`, runners, logs) removed after capture — full snapshot incl. diffs + all raw logs: workspace `firmware/bench-a17-snapshot-2026-11-29.tar.gz`; decisions + numbers: `backlogs/a17-tab1a-lvgl-fullframe-refresh.md` |
 
 ## Archived — backing item closed
 
