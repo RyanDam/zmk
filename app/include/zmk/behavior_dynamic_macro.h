@@ -9,6 +9,25 @@
 #include <zephyr/kernel.h>
 #include <zmk/behavior.h>
 
+/* The keymap screen renders macro names and listens for renames whether or
+ * not the dynamic-macro subsystem is built (it drops when Studio is off), so
+ * its two seam calls need no-op forms there. */
+#if !IS_ENABLED(CONFIG_ZMK_BEHAVIOR_DYNAMIC_MACRO)
+
+static inline const char *zmk_dynamic_macro_get_name(uint32_t macro_idx) {
+	ARG_UNUSED(macro_idx);
+	return "";
+}
+
+typedef void (*zmk_dynamic_macro_changed_cb)(uint32_t macro_idx);
+
+static inline int zmk_dynamic_macro_add_listener(zmk_dynamic_macro_changed_cb cb) {
+	ARG_UNUSED(cb);
+	return 0;
+}
+
+#endif /* !CONFIG_ZMK_BEHAVIOR_DYNAMIC_MACRO */
+
 enum zmk_dynamic_macro_mode {
     MACRO_MODE_TAP = 0,
     MACRO_MODE_PRESS = 1,
@@ -41,12 +60,16 @@ int zmk_dynamic_macro_set_step(uint32_t macro_idx, uint32_t step_idx,
  * steps: set marks unsaved, zmk_dynamic_macro_save_changes() persists, and
  * discard/Settings-load revert.
  */
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_DYNAMIC_MACRO)
 const char *zmk_dynamic_macro_get_name(uint32_t macro_idx);
+#endif
 int zmk_dynamic_macro_set_name(uint32_t macro_idx, const char *name);
 
 /** Change callback (any thread; macro_idx == ZMK_DYNAMIC_MACRO_ALL for all). */
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_DYNAMIC_MACRO)
 typedef void (*zmk_dynamic_macro_changed_cb)(uint32_t macro_idx);
 int zmk_dynamic_macro_add_listener(zmk_dynamic_macro_changed_cb cb);
+#endif
 
 int zmk_dynamic_macro_save_changes(void);
 int zmk_dynamic_macro_discard_changes(void);
