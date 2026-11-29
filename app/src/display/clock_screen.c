@@ -273,29 +273,10 @@ static void clock_settings_save(void) {
 }
 #endif
 
-/* Bench: a tap on the page cycles the layout (clock → calendar → fusion),
- * logged on the console. */
-#define CLOCK_DEV_FIELDS 1
-static uint8_t dev_field;
-
-ZMK_UI_WORK_DEFINE(clock_cycle_field_work, clock_cycle_field_work_cb) {
-    ARG_UNUSED(work);
-
-    switch (dev_field) {
-    case 0:
-        cfg.layout = (cfg.layout + 1) % ZMK_DISPLAY_CLOCK_LAYOUT_COUNT;
-        break;
-    }
-
-    LOG_INF("clock cfg: layout %u clock %u calendar %u (field %u cycled)", cfg.layout,
-            cfg.clock_style, cfg.calendar_style, dev_field);
-    dev_field = (dev_field + 1) % CLOCK_DEV_FIELDS;
-
-#if IS_ENABLED(CONFIG_SETTINGS)
-    clock_settings_save();
-#endif
-    clock_schedule_rebuild();
-}
+/* The former bench tap-to-cycle-layout affordance was removed: a tap on this
+ * page rebuilt it wholesale (~250 ms background-GIF reopen) and persisted a
+ * layout change — a hitch and a surprise. Layout changes go through the
+ * Studio RPC seam (zmk_display_clock_config_set). */
 
 int zmk_display_clock_config_get(struct zmk_display_clock_config *out) {
     if (out == NULL) {
@@ -331,11 +312,6 @@ int zmk_display_clock_config_set(const struct zmk_display_clock_config *next) {
 
 /* Page registration / standalone screen */
 
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
-/* Compile-time bound (see stats_screen.c): the input callback can fire early. */
-ZMK_UI_TAP_STATE(clock_tap) = {.page_name = "clock", .work = &clock_cycle_field_work};
-#endif
-
 static lv_obj_t *clock_attach(lv_obj_t *parent) {
     clock_root = lv_obj_create(parent);
 
@@ -353,15 +329,6 @@ static lv_obj_t *clock_attach(lv_obj_t *parent) {
 static lv_obj_t *clock_page_create(lv_obj_t *parent) { return clock_attach(parent); }
 
 ZMK_DISPLAY_DEFINE_SCREEN(clock, "clock", clock_page_create, 10);
-
-/* Tap (not swipe) cycles one config field. The input callback runs in the
- * input context, so LVGL work goes to the display work queue; requiring
- * near-zero movement leaves the manager's swipe navigation alone. */
-static void clock_touch_cb(struct input_event *evt, void *user_data) {
-    ARG_UNUSED(user_data);
-    zmk_ui_tap_input(&clock_tap, evt);
-}
-INPUT_CALLBACK_DEFINE(NULL, clock_touch_cb, NULL);
 
 #else /* standalone status screen (no screen manager) */
 
