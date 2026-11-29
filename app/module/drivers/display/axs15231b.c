@@ -62,6 +62,14 @@ BUILD_ASSERT(AXS_ROTATION == 0 || AXS_ROTATION == 90 || AXS_ROTATION == 180 ||
                      AXS_ROTATION == 270,
              "rotation: one of 0/90/180/270");
 
+/* DIRECT mode drops FULL_REFRESH (exclusive LVGL choice) and emits partial
+ * areas; the panel only accepts full-width frames from row 0 (RASET ignored)
+ * and the software transpose has no partial placement, so partials paint
+ * wrong rows — corruption confirmed on glass. */
+#if AXS_ROTATION_SW && IS_ENABLED(CONFIG_LV_Z_DIRECT_RENDERING)
+#error "AXS15231B + software rotation requires LV_Z_FULL_REFRESH (no DIRECT rendering)"
+#endif
+
 /* MADCTL bits per rotation (MX 0x80, MY 0x40, MV 0x20). */
 #define AXS_MADCTL_ROT_0 0x00
 #define AXS_MADCTL_ROT_90 0x60  /* MV | MX */
@@ -129,6 +137,12 @@ struct axs15231b_data {
     enum mspi_io_mode mspi_io_mode;
 
     bool initialized;
+
+    /* Set while a recovery re-inits the panel: UI flushes are refused
+     * (-EBUSY) so the vendor init table owns the MSPI bus. Without this the
+     * hundreds of init commands interleave with live 23 ms frame streams and
+     * the whole recovery stretches ~10 s (measured) behind bus arbitration. */
+    bool recovering;
 };
 
 /*
@@ -532,6 +546,10 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
         return -ENODEV;
     }
 
+    if (data->recovering) {
+        return -EBUSY; /* recovery owns the bus; full repaint follows it */
+    }
+
 #if AXS_ROTATION_SW
     if (x == 0 && y == 0 && axs_frame_is_rotated(desc)) {
         return axs15231b_write_rotated(dev, desc, buf);
@@ -766,6 +784,7 @@ static int axs15231b_init(const struct device *dev) {
 }
 
 int zmk_axs15231b_recover(const struct device *dev, bool hard) {
+    struct axs15231b_data *data = dev->data;
     int err;
 
     if (dev != DEVICE_DT_INST_GET(0)) {
@@ -773,6 +792,9 @@ int zmk_axs15231b_recover(const struct device *dev, bool hard) {
     }
 
     LOG_WRN("recovering panel (%s reset)", hard ? "hard" : "soft");
+
+    /* Refuse UI flushes while init replays: see data->recovering. */
+    data->recovering = true;
 
     if (hard) {
         /* Sleep-in first: a deeper edge for the touch engine to exit on. */
@@ -782,6 +804,7 @@ int zmk_axs15231b_recover(const struct device *dev, bool hard) {
 
     /* send_init resets, wakes the panel and replays the vendor table + DISPON. */
     err = axs15231b_send_init(dev);
+    data->recovering = false;
     if (err) {
         LOG_ERR("panel recovery failed: %d", err);
         return err;
