@@ -92,11 +92,20 @@ backlog d07 for the a18 steps).
 
 - SECURED handlers (theme set, stats config, pomo control, keymap,
   assets activate, and the a18 `display set` / `clock set` / `assets bg`)
-  would need `lock` first — run it right before a batch, or let `selftest` do
-  it. On the current `tab1a` build it happens to be unnecessary:
-  `CONFIG_ZMK_STUDIO_LOCKING=n` in the shield `.conf` leaves the device
-  `UNLOCKED` from boot. Keep calling `lock` anyway so this harness keeps
-  working when a build turns locking on.
+  need the device unlocked — run `lock` right before a batch, or let
+  `selftest` do it. On the current `tab1a` build locking is compiled out
+  (`CONFIG_ZMK_STUDIO_LOCKING=n` in the shield `.conf`), so the state is
+  `UNLOCKED` from boot and `core.lock` itself is absent: it answers
+  `RPC_NOT_FOUND`, which `lock` reports as "no locking on this build" instead
+  of failing. Keep issuing it anyway so the harness stays honest the moment a
+  build turns locking on.
+- Keep `request_id` >= 1 (`src/rpc.js`): nanopb omits a default-valued field
+  from the **reply**, so an id of 0 comes back absent, never matches the
+  pending request, and the first call of a session times out. Pin this with
+  `npm run wire-test` before changing id allocation.
+- `tools/wire-probe.mjs <port>` is the "is it the device or my shapes?"
+  instrument: it opens the port, sends raw requests and prints every returned
+  byte plus its decoded frame. Use it before believing that a handler is dead.
 - With locking enabled, the device auto-locks after
   `CONFIG_ZMK_STUDIO_LOCK_IDLE_TIMEOUT_SEC` (default 600 s) of RPC idle.
 - BLE stays up but is irrelevant here: `CONFIG_ZMK_STUDIO_RPC_TRANSPORT_UART_PREFERRED`

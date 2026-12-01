@@ -79,6 +79,16 @@ function parse() {
 const ok = (msg) => console.log(`  ✔ ${msg}`);
 const pjson = (label, obj) => console.log(`  ${label}: ${JSON.stringify(obj)}`);
 
+/* nanopb omits any reply field equal to its default, so a plain uint32/bool arrives
+ * ABSENT when it is 0 or false — and here those are real values (never blank, 24 h,
+ * clock-only, no scrim, background off). Never compare or print one raw. */
+const u32 = (v) => v ?? 0;
+const bit = (v) => Boolean(v);
+
+/* RPC_NOT_FOUND (2): the handler is not in this build. Lets callers tell "this
+ * firmware has no locking" apart from a genuine failure. */
+const isNotSupported = (e) => e instanceof MetaError && (e.code === 2 || e.code === "RPC_NOT_FOUND");
+
 function colorToProto(hex) {
   const v = parseInt(hex, 16);
   return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff };
@@ -172,12 +182,15 @@ async function uploadAsset(rpcClient, file, opts, ctx) {
         "assets"
       ).uploadData;
       if (r?.error) {
-        await rpcClient.call("assets", "uploadAbort", true).catch(() => {});
+        await rpcClient.call("assets", "uploadAbort", {}).catch(() => {});
         throw new Error(`data #${seq} refused: ${r.error}`);
       }
     }
     const e = responsePayload(
-      await rpcClient.call("assets", "uploadEnd", true, { timeoutMs: 30000 }),
+      /* UploadEndRequest / UploadAbortRequest are empty *messages*, not bools: protobufjs
+       * rejects `true` for a message field, and oneof presence is what selects the request
+       * type, so the payload must be {}. */
+      await rpcClient.call("assets", "uploadEnd", {}, { timeoutMs: 30000 }),
       "assets"
     ).uploadEnd;
     const secs = (Date.now() - t0) / 1000;
@@ -214,8 +227,16 @@ const cmds = {
   },
 
   async lock(rpcClient) {
-    await rpcClient.call("core", "lock", true);
-    ok("unlocked (10 min idle timeout)");
+    try {
+      await rpcClient.call("core", "lock", true);
+      ok("unlocked (10 min idle timeout)");
+    } catch (e) {
+      /* CONFIG_ZMK_STUDIO_LOCKING=n compiles the handler out, so `lock` is not a no-op
+       * there — it answers RPC_NOT_FOUND — while SECURED calls already work because the
+       * lock state is UNLOCKED from boot. */
+      if (!isNotSupported(e)) throw e;
+      ok("no locking on this build — SECURED calls already reachable");
+    }
   },
 
   async reboot(rpcClient) {
@@ -281,9 +302,11 @@ const cmds = {
     const p = await rpc(await rpcClient.call("screen", "getDisplayConfig", {}));
     const c = p.getDisplayConfig ?? {};
     pjson("display", c);
+    /* Plain proto3 fields arrive absent when they are 0, and 0 is a real value here
+     * (0 % brightness, "never blank"), so print 0, not undefined. */
     console.log(
-      `  active ${c.brightnessPct}% -> dim ${c.dimPct}% after ${c.dimTimeoutS}s` +
-        ` -> blank after ${c.blankTimeoutS}s (0 = never)`
+      `  active ${u32(c.brightnessPct)}% -> dim ${u32(c.dimPct)}% after ${u32(c.dimTimeoutS)}s` +
+        ` -> blank after ${u32(c.blankTimeoutS)}s (0 = never)`
     );
   },
 
@@ -315,10 +338,11 @@ const cmds = {
     const p = await rpc(await rpcClient.call("screen", "getClockConfig", {}));
     const c = p.getClockConfig ?? {};
     pjson("clock", c);
+    /* Absent id == 0, and 0 is a real choice here (clock-only, 24 h, DD/MM). */
     console.log(
-      `  layout ${c.layout} hour ${c.hourFormat === 1 ? "12h" : "24h"}` +
+      `  layout ${u32(c.layout)} hour ${c.hourFormat === 1 ? "12h" : "24h"}` +
         ` marker ${c.hourIndicator === 1 ? "AM/PM" : "off"}` +
-        ` date fmt ${c.dateFormat} vis ${c.dateVisibility === 1 ? "hidden" : "shown"}`
+        ` date fmt ${u32(c.dateFormat)} vis ${c.dateVisibility === 1 ? "hidden" : "shown"}`
     );
   },
 
@@ -548,12 +572,15 @@ const cmds = {
 
     await step("theme get/set/restore + theme_changed event", async () => {
       const before = (await rpc(await rpcClient.call("theme", "getTheme", true))).getTheme;
-      const accent = { ...before.accent, r: (before.accent.r + 32) & 0xff };
+      /* A colour of #000000 is all-defaults, so nanopb omits the whole sub-message:
+       * read channels through u32(), not `.r`. */
+      const accent = { r: u32(before.accent?.r), g: u32(before.accent?.g), b: u32(before.accent?.b) };
+      accent.r = (accent.r + 32) & 0xff;
       const ev = ctx.waitForNotification((n) => notificationPayload(n, "theme"), 5000);
       await rpcClient.call("theme", "setTheme", { theme: { ...before, accent } });
       await ev;
       const after = (await rpc(await rpcClient.call("theme", "getTheme", true))).getTheme;
-      if (after.accent.r !== accent.r) throw new Error("theme not applied");
+      if (u32(after.accent?.r) !== accent.r) throw new Error("theme not applied");
       await rpcClient.call("theme", "setTheme", { theme: before }); // restore
       console.log(`    (owner check: accent recolors live, then restores)`);
     });
@@ -561,7 +588,9 @@ const cmds = {
     await step("display config get/partial set/restore + display_config_changed", async () => {
       const before = (await rpc(await rpcClient.call("screen", "getDisplayConfig", {})))
         .getDisplayConfig;
-      if (typeof before.brightnessPct !== "number") throw new Error("no brightness_pct");
+      if (before.brightnessPct === undefined && before.dimPct === undefined) {
+        throw new Error("no display config in the reply");
+      }
 
       const ev = ctx.waitForNotification(
         (n) => notificationPayload(n, "screen").displayConfigChanged,
@@ -575,7 +604,7 @@ const cmds = {
       if (live.brightnessPct !== 40) throw new Error(`reply said ${live.brightnessPct}%`);
       if (seen?.brightnessPct !== 40) throw new Error(`event said ${seen?.brightnessPct}%`);
       // Partial: the rungs nobody sent must survive.
-      if (live.dimTimeoutS !== before.dimTimeoutS || live.blankTimeoutS !== before.blankTimeoutS) {
+      if (u32(live.dimTimeoutS) !== u32(before.dimTimeoutS) || u32(live.blankTimeoutS) !== u32(before.blankTimeoutS)) {
         throw new Error("partial write clobbered the idle policy");
       }
 
@@ -588,7 +617,7 @@ const cmds = {
         })
       );
       const c = clamped.setDisplayConfig?.config ?? clamped.setDisplayConfig;
-      if (c.brightnessPct !== 100 || c.dimPct !== 90) {
+      if (u32(c.brightnessPct) !== 100 || u32(c.dimPct) !== 90) {
         throw new Error(`clamp gave ${c.brightnessPct}/${c.dimPct}`);
       }
       // An oversized timeout clamps too (0 on a rung means "never").
@@ -596,18 +625,18 @@ const cmds = {
         await rpcClient.call("screen", "setDisplayConfig", { blankTimeoutS: { value: 1e6 } })
       );
       const l = long.setDisplayConfig?.config ?? long.setDisplayConfig;
-      if (l.blankTimeoutS > 3600) throw new Error(`blank timeout ${l.blankTimeoutS}s not clamped`);
+      if (u32(l.blankTimeoutS) > 3600) throw new Error(`blank timeout ${l.blankTimeoutS}s not clamped`);
 
       await rpcClient.call("screen", "setDisplayConfig", {
-        brightnessPct: { value: before.brightnessPct },
-        dimPct: { value: before.dimPct },
-        dimTimeoutS: { value: before.dimTimeoutS },
-        blankTimeoutS: { value: before.blankTimeoutS },
+        brightnessPct: { value: u32(before.brightnessPct) },
+        dimPct: { value: u32(before.dimPct) },
+        dimTimeoutS: { value: u32(before.dimTimeoutS) },
+        blankTimeoutS: { value: u32(before.blankTimeoutS) },
       });
       const back = (await rpc(await rpcClient.call("screen", "getDisplayConfig", {})))
         .getDisplayConfig;
       for (const k of ["brightnessPct", "dimPct", "dimTimeoutS", "blankTimeoutS"]) {
-        if (back[k] !== before[k]) throw new Error(`restore failed for ${k}`);
+        if (u32(back[k]) !== u32(before[k])) throw new Error(`restore failed for ${k}`);
       }
       console.log(
         `    (owner check: duty drops to 40% then restores; the dim rung never exceeds the active one)`
@@ -699,6 +728,8 @@ const cmds = {
     await step("background art on/off + scrim + background_changed event", async () => {
       const before = (await rpc(await rpcClient.call("assets", "getBackground", true)))
         .getBackground;
+      const wasOn = bit(before.enabled);
+      const wantOn = !wasOn;
 
       const ev = ctx.waitForNotification(
         (n) => notificationPayload(n, "assets").backgroundChanged,
@@ -706,28 +737,34 @@ const cmds = {
       );
       const p = await rpc(
         await rpcClient.call("assets", "setBackground", {
-          enabled: { value: !before.enabled },
+          enabled: { value: wantOn },
           tintOpa: { value: 160 },
         })
       );
       const live = p.setBackground;
       const seen = await ev;
-      if (live.enabled !== !before.enabled) throw new Error("reply did not flip");
-      if (live.tintOpa !== 160) throw new Error(`scrim ${live.tintOpa}, wanted 160`);
-      if (seen?.enabled !== !before.enabled) throw new Error("event did not carry the flip");
+      /* Turning the art off answers with `enabled` omitted (false is the default), and a
+       * tint of 0 likewise, so compare normalised values. */
+      if (bit(live.enabled) !== wantOn) throw new Error(`reply did not flip: ${live.enabled}`);
+      if (u32(live.tintOpa) !== 160) throw new Error(`scrim ${live.tintOpa}, wanted 160`);
+      if (bit(seen?.enabled) !== wantOn) throw new Error("event did not carry the flip");
       // Tint-only write must leave `enabled` alone (partial update).
       const tintOnly = await rpc(
         await rpcClient.call("assets", "setBackground", { tintOpa: { value: 40 } })
       );
-      if (tintOnly.setBackground.enabled !== !before.enabled) {
+      if (bit(tintOnly.setBackground.enabled) !== wantOn) {
         throw new Error("scrim-only write re-set enabled");
       }
       const now = (await rpc(await rpcClient.call("assets", "getBackground", true))).getBackground;
-      if (now.tintOpa !== 40) throw new Error("scrim not persisted");
+      if (u32(now.tintOpa) !== 40) throw new Error("scrim not persisted");
 
       await rpcClient.call("assets", "setBackground", {
-        enabled: { value: before.enabled },
-        tintOpa: { value: before.tintOpa },
+        /* Restore through the normalisers: if the art was OFF to begin with,
+         * `before.enabled` is an absence, and { value: undefined } encodes an empty
+         * wrapper the device reads as "not sent" — leaving the flip in place after an
+         * otherwise green step. */
+        enabled: { value: wasOn },
+        tintOpa: { value: u32(before.tintOpa) },
       });
       console.log(`    (owner check: art hidden then back on every page; the scrim fades in/out)`);
     });
@@ -780,7 +817,10 @@ const cmds = {
           layerId: 0, keyPosition: pos,
           binding: { behaviorId: binding.behaviorId, param1: binding.param1, param2: binding.param2 },
         }));
-        if (p.setLayerBinding !== "SET_LAYER_BINDING_RESP_OK") throw new Error(`resp ${p.setLayerBinding}`);
+        /* SetLayerBindingResponse is an *enum* whose OK is 0, so nanopb omits it and the
+         * only honest reading of "no field" / 0 is success. */
+        if (p.setLayerBinding && p.setLayerBinding !== "SET_LAYER_BINDING_RESP_OK")
+          throw new Error(`resp ${p.setLayerBinding}`);
       };
       await set(4, b5);
       await rpc(await rpcClient.call("keymap", "saveChanges", true));

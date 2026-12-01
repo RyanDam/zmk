@@ -120,4 +120,25 @@ assert.equal(
   1
 );
 
-console.log("wire (a18 display settings): 6/6 vectors pass");
+// 7. request_id 0 is a trap this harness was once bitten by. protobufjs writes an explicit
+//    0, so JS-to-JS hides it — but the device is nanopb, which omits any field equal to its
+//    default, so its echo of a request whose id was 0 comes back WITHOUT the field. Decoded
+//    with { defaults: false } (what presence-aware reads need) that is `undefined`, which
+//    does not match a pending id of 0, and every first call of a session looks like a device
+//    that never answers. So ids start at 1 in src/rpc.js and matching reads absent as 0. The
+//    shape below is the reply nanopb actually sends.
+const nanopbEcho = roundTrip(
+  Response,
+  { requestResponse: { core: { getDeviceInfo: { name: "Coban Tab 1A" } } } },
+  (b) => b.requestResponse
+);
+assert.equal(nanopbEcho.requestId, undefined, "nanopb drops a 0 request id");
+assert.equal(nanopbEcho.core.getDeviceInfo.name, "Coban Tab 1A", "...but keeps the payload");
+assert.equal(
+  roundTrip(Response, { requestResponse: { requestId: 1, core: { getDeviceInfo: { name: "x" } } } },
+    (b) => b.requestResponse).requestId,
+  1,
+  "ids from 1 up survive the round-trip on both sides"
+);
+
+console.log("wire (a18 display settings): 7/7 vectors pass");

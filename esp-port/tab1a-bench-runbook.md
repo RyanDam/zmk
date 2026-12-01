@@ -254,6 +254,38 @@ fallback: `esp-port/patches/0007-*`, then rebuild); enumerates but no RPC
 → endpoint didn't switch to USB (`zmk endpoint select usb` to isolate);
 CDC port appears then vanishes on suspend → §5 walk item 5.
 
+## Flashing a tab1a whose app already owns the USB-C port
+
+The line above ("BOOT+RST if a running CDC app holds them") is the whole
+theory; this is what the bench actually does, measured 2026-12-01 while
+flashing a18. Chrome holding the CDC node made `esptool --before
+default-reset` on the *app* node useless — the app's USB stack has to be
+gone before the ROM can answer.
+
+Working procedure (one hand needed on the board):
+
+1. Hold **BOOT**, pulse **EN** (tap RST, or `./esp-console.py reset` — the
+   clip's EN line is reliable: every pulse re-enumerates the board).
+2. The ROM loader shows up as `303A:1001 "USB JTAG/serial debug unit"` on a
+   fresh `/dev/cu.usbmodemXXXX` (not the app's `...C49E7E3B87A42` node). BOOT
+   only needs to be low at that reset, so it can be released once the node
+   appears — but if it is left held through the flash, expect step 4.
+3. `./flash.sh tab1a --port /dev/cu.usbmodemXXXX` — 1.44 MB in ~9 s at the
+   default 921600; the run ends with `Hash of data verified`.
+4. **Make sure BOOT is released, then pulse EN.** The strap is sampled once
+   per reset and the chip otherwise waits in the loader forever, so a good
+   flash left with BOOT low looks exactly like a dead app: `303A:1001` on the
+   bus and no composite, until EN is pulsed again.
+
+Bench state to fix before the next flash session: driving IO0 through the
+P1 clip is **not** reliable (one download-mode entry out of several tries —
+`esp-console.py`'s own warning about BOOT rising slowly through the debounce
+cap, and `boot`'s 8 s hold is far too short for a megabyte write anyway).
+The clip's UART0 **data** pair was also silent in all four `probe` polarity
+combos, so there is no boot log and no console-port flash until that wire is
+re-seated; only EN (RTS) and IO0 (DTR) respond. When the app is up, prefer
+`tools/wire-probe.mjs` (harness folder) over trusting "handler is dead".
+
 ## a15 — bulk asset upload (chunked + CRC)
 
 Prereq: a14 §walk green; `assets.bin` (v2, gen 1 — `build.sh tab1a`

@@ -19,7 +19,11 @@ export class StudioRpc {
     this.Request = root.lookupType("zmk.studio.Request");
     this.Response = root.lookupType("zmk.studio.Response");
     this.decoder = new FrameDecoder();
-    this.currentRequestId = 0;
+    /* Never 0: request_id is proto3 scalar, so an id of 0 is dropped on the
+     * wire and the device's echo comes back without it — the first call of a
+     * session would never match. (The ts client gets away with starting at 0
+     * only because its decoder fills the default in.) */
+    this.currentRequestId = 1;
     this.pending = null;
     this.queue = Promise.resolve(); // strict one-in-flight, like call_rpc
     this.notificationHandlers = [];
@@ -116,7 +120,9 @@ export class StudioRpc {
       if (!rr || !this.pending) {
         continue;
       }
-      if (rr.requestId !== this.pending.id) {
+      /* A response to request 0 arrives with request_id absent (proto3 drops
+       * the default), and this decoder keeps absences absent — read 0. */
+      if ((rr.requestId ?? 0) !== this.pending.id) {
         continue; // stale
       }
 
@@ -129,7 +135,9 @@ export class StudioRpc {
         resolve(null);
       } else if (meta && "simpleError" in meta) {
         // GENERIC is enum 0 — truthiness would miss it, so test presence
-        reject(new MetaError(`device error: ${meta.simpleError}`));
+        const err = new MetaError(`device error: ${meta.simpleError}`);
+        err.code = meta.simpleError; // let callers branch on the enum, not the text
+        reject(err);
       } else {
         resolve(rr);
       }
