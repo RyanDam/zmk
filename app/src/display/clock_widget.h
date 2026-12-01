@@ -3,11 +3,12 @@
  *
  * SPDX-License-Identifier: MIT
  *
- * Clock widget module: one "HH:MM" (24 h) readout. The screen decides where and
- * how big (it picks a size class); the widget style picks the face.
- * The style enum is the Studio RPC seam: ids never renumber, a new face adds an
- * id plus registry styles. set_style/update run on the display work queue only;
- * zmk_display_clock_config_set() is the any-thread entry point.
+ * Clock widget module: one "HH:MM" readout, 24 or 12 hour with an optional
+ * AM/PM marker. The screen decides where and how big (it picks a size class);
+ * the widget style picks the face and the format picks the spelling.
+ * The style and format enums are the Studio RPC seam: ids never renumber, a new
+ * face adds an id plus registry styles. set_style/update run on the display work
+ * queue only; zmk_display_clock_config_set() is the any-thread entry point.
  */
 
 #pragma once
@@ -33,12 +34,20 @@ enum zmk_clock_size {
     ZMK_CLOCK_SIZE_COUNT,
 };
 
+/* Hour spelling. hour12 counts 1..12; ampm_marker adds "AM"/"PM" beside the
+ * hour row (a 144 px hero has no room to spell it inline). */
+struct zmk_clock_format {
+    bool hour12;
+    bool ampm_marker;
+};
+
 typedef struct zmk_clock_widget zmk_clock_widget_t;
 
 /** Build the widget inside @p parent (the container positions it).
- *  Returns NULL on a bad arg or LVGL OOM. */
+ *  @p format NULL = 24 h. Returns NULL on a bad arg or LVGL OOM. */
 zmk_clock_widget_t *zmk_clock_widget_create(lv_obj_t *parent, enum zmk_clock_size size,
-                                            enum zmk_clock_style style);
+                                            enum zmk_clock_style style,
+                                            const struct zmk_clock_format *format);
 
 /** The widget's LVGL object, for the container to align. */
 lv_obj_t *zmk_clock_widget_obj(zmk_clock_widget_t *w);

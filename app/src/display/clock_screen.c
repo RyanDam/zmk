@@ -34,6 +34,7 @@
 #include <zmk/display/clock_screen.h>
 #include <zmk/display/status_screen.h>
 #include <zmk/display/time_src.h>
+#include <zmk/events/clock_config_changed.h>
 
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_DESIGN_SYSTEM)
 #include "calendar_widget.h"
@@ -61,17 +62,33 @@ LOG_MODULE_REGISTER(display_clock, CONFIG_ZMK_LOG_LEVEL);
 static const char *const weekday_full[] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
                                            "Thursday", "Friday", "Saturday"};
 
+static const char *const month_short[] = {"Jan", "Feb", "Mar", "Apr",       "May", "Jun",
+                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
 static struct zmk_display_clock_config cfg = {
     .layout = CONFIG_ZMK_DISPLAY_CLOCK_LAYOUT,
     .clock_style = CONFIG_ZMK_DISPLAY_CLOCK_STYLE,
     .calendar_style = CONFIG_ZMK_DISPLAY_CLOCK_CALENDAR_STYLE,
+    .hour_format = CONFIG_ZMK_DISPLAY_CLOCK_HOUR_FORMAT,
+    .hour_indicator = CONFIG_ZMK_DISPLAY_CLOCK_HOUR_INDICATOR,
+    .date_format = CONFIG_ZMK_DISPLAY_CLOCK_DATE_FORMAT,
+    .date_visibility = CONFIG_ZMK_DISPLAY_CLOCK_DATE_VISIBILITY,
 };
 
-/* The Kconfig ranges (0..2 / 0..2 / 0..0) must track these enums. */
+/* The Kconfig ranges (0..2 / 0..2 / 0..0 / ...) must track these enums. */
 BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_LAYOUT < ZMK_DISPLAY_CLOCK_LAYOUT_COUNT);
 BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_STYLE < ZMK_CLOCK_STYLE_COUNT);
 BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_CALENDAR_STYLE < ZMK_CALENDAR_STYLE_COUNT);
-BUILD_ASSERT(sizeof(struct zmk_display_clock_config) == 3);
+BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_HOUR_FORMAT < ZMK_DISPLAY_CLOCK_HOUR_FORMAT_COUNT);
+BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_HOUR_INDICATOR <
+             ZMK_DISPLAY_CLOCK_HOUR_INDICATOR_COUNT);
+BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_DATE_FORMAT < ZMK_DISPLAY_CLOCK_DATE_FORMAT_COUNT);
+BUILD_ASSERT(CONFIG_ZMK_DISPLAY_CLOCK_DATE_VISIBILITY <
+             ZMK_DISPLAY_CLOCK_DATE_VISIBILITY_COUNT);
+/* One settings blob, fixed layout: growing the struct changes the stored key's
+ * size, so an older config (pre-format, 3 bytes) fails the size check and falls
+ * back to the Kconfig seed — a one-time cosmetic reset, never a corrupt page. */
+BUILD_ASSERT(sizeof(struct zmk_display_clock_config) == 7);
 
 #if IS_ENABLED(CONFIG_SETTINGS)
 #define CLOCK_SETTINGS_SUBTREE "display/clock"
@@ -107,7 +124,12 @@ static void clock_update_text(void);
 #define CAL_HEADER_W (ZMK_GRID_SCREEN_W - 2 * ZMK_GRID_MARGIN) /* 448    */
 
 static void add_clock(lv_obj_t *parent, enum zmk_clock_size size, lv_align_t align, int x, int y) {
-    clock_w = zmk_clock_widget_create(parent, size, cfg.clock_style);
+    const struct zmk_clock_format format = {
+        .hour12 = cfg.hour_format == ZMK_DISPLAY_CLOCK_HOUR_12,
+        .ampm_marker = cfg.hour_indicator == ZMK_DISPLAY_CLOCK_HOUR_INDICATOR_SHOW,
+    };
+
+    clock_w = zmk_clock_widget_create(parent, size, cfg.clock_style, &format);
     if (clock_w != NULL) {
         lv_obj_align(zmk_clock_widget_obj(clock_w), align, x, y);
     }
@@ -144,6 +166,10 @@ static void add_calendar(bool header, uint16_t header_w, uint16_t grid_w, uint16
 static void build_clock_only(void) {
     /* Hero dead centre; the date hangs above it on the same axis. */
     add_clock(clock_root, ZMK_CLOCK_SIZE_HUGE, LV_ALIGN_CENTER, 0, 0);
+
+    if (cfg.date_visibility != ZMK_DISPLAY_CLOCK_DATE_VISIBLE) {
+        return; /* hidden: the hero owns the page */
+    }
 
     l_date = zmk_ui_label(clock_root, ZMK_STYLE_TEXT_SECONDARY);
 
@@ -221,6 +247,29 @@ static void clock_build_layout(void) {
 
 /* One-second update */
 
+/* The caption's date, spelled per cfg.date_format. The weekday prefix is the
+ * page's own choice (pad10a spells the date alone), so `date_format` never has
+ * to invent a fourth order to move it. */
+static void format_date(const struct zmk_time *t, char *out, size_t n) {
+    uint8_t month = CLAMP(t->month, 1u, 12u);
+
+    switch (cfg.date_format) {
+    case ZMK_DISPLAY_CLOCK_DATE_MMDDYYYY:
+        snprintk(out, n, "%02u/%02u/%04u", month, t->day, t->year);
+        break;
+    case ZMK_DISPLAY_CLOCK_DATE_YYYYMMDD:
+        snprintk(out, n, "%04u/%02u/%02u", t->year, month, t->day);
+        break;
+    case ZMK_DISPLAY_CLOCK_DATE_DMONYYYY:
+        snprintk(out, n, "%u %s %u", t->day, month_short[month - 1], t->year);
+        break;
+    case ZMK_DISPLAY_CLOCK_DATE_DDMMYYYY:
+    default:
+        snprintk(out, n, "%02u/%02u/%04u", t->day, month, t->year);
+        break;
+    }
+}
+
 static void clock_update_text(void) {
     struct zmk_time t;
     char buf[32];
@@ -230,8 +279,10 @@ static void clock_update_text(void) {
     }
 
     if (l_date != NULL) {
-        snprintk(buf, sizeof(buf), "%s %02u/%02u/%04u", weekday_full[t.weekday], t.day, t.month,
-                 t.year);
+        char date[20];
+
+        format_date(&t, date, sizeof(date));
+        snprintk(buf, sizeof(buf), "%s %s", weekday_full[CLAMP(t.weekday, 0u, 6u)], date);
         zmk_ui_set_text(date_cache, sizeof(date_cache), l_date, buf);
     }
 
@@ -292,7 +343,11 @@ int zmk_display_clock_config_set(const struct zmk_display_clock_config *next) {
     }
     if (next->layout >= ZMK_DISPLAY_CLOCK_LAYOUT_COUNT ||
         next->clock_style >= ZMK_CLOCK_STYLE_COUNT ||
-        next->calendar_style >= ZMK_CALENDAR_STYLE_COUNT) {
+        next->calendar_style >= ZMK_CALENDAR_STYLE_COUNT ||
+        next->hour_format >= ZMK_DISPLAY_CLOCK_HOUR_FORMAT_COUNT ||
+        next->hour_indicator >= ZMK_DISPLAY_CLOCK_HOUR_INDICATOR_COUNT ||
+        next->date_format >= ZMK_DISPLAY_CLOCK_DATE_FORMAT_COUNT ||
+        next->date_visibility >= ZMK_DISPLAY_CLOCK_DATE_VISIBILITY_COUNT) {
         return -EINVAL;
     }
     if (memcmp(&cfg, next, sizeof(cfg)) == 0) {
@@ -300,13 +355,16 @@ int zmk_display_clock_config_set(const struct zmk_display_clock_config *next) {
     }
 
     cfg = *next;
-    LOG_INF("clock cfg <- host: layout %u clock %u calendar %u", cfg.layout, cfg.clock_style,
-            cfg.calendar_style);
+    LOG_INF("clock cfg <- host: layout %u clock %u calendar %u hour %u/%u date %u/%u", cfg.layout,
+            cfg.clock_style, cfg.calendar_style, cfg.hour_format, cfg.hour_indicator,
+            cfg.date_format, cfg.date_visibility);
 
 #if IS_ENABLED(CONFIG_SETTINGS)
     clock_settings_save();
 #endif
     clock_schedule_rebuild();
+    raise_zmk_display_clock_config_changed(
+        (struct zmk_display_clock_config_changed){.config = cfg});
     return 0;
 }
 
@@ -375,7 +433,20 @@ static int clock_settings_handle_set(const char *key, size_t len, settings_read_
     cfg.calendar_style =
         clock_cfg_sanitize(loaded.calendar_style, ZMK_CALENDAR_STYLE_COUNT,
                            CONFIG_ZMK_DISPLAY_CLOCK_CALENDAR_STYLE, "calendar style");
+    cfg.hour_format = clock_cfg_sanitize(loaded.hour_format, ZMK_DISPLAY_CLOCK_HOUR_FORMAT_COUNT,
+                                         CONFIG_ZMK_DISPLAY_CLOCK_HOUR_FORMAT, "hour format");
+    cfg.hour_indicator =
+        clock_cfg_sanitize(loaded.hour_indicator, ZMK_DISPLAY_CLOCK_HOUR_INDICATOR_COUNT,
+                           CONFIG_ZMK_DISPLAY_CLOCK_HOUR_INDICATOR, "hour indicator");
+    cfg.date_format = clock_cfg_sanitize(loaded.date_format, ZMK_DISPLAY_CLOCK_DATE_FORMAT_COUNT,
+                                         CONFIG_ZMK_DISPLAY_CLOCK_DATE_FORMAT, "date format");
+    cfg.date_visibility = clock_cfg_sanitize(loaded.date_visibility,
+                                             ZMK_DISPLAY_CLOCK_DATE_VISIBILITY_COUNT,
+                                             CONFIG_ZMK_DISPLAY_CLOCK_DATE_VISIBILITY,
+                                             "date visibility");
     clock_schedule_rebuild();
+    raise_zmk_display_clock_config_changed(
+        (struct zmk_display_clock_config_changed){.config = cfg});
     return 0;
 }
 

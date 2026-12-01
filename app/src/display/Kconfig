@@ -107,6 +107,26 @@ config ZMK_DISPLAY_CLOCK_CALENDAR_STYLE
     range 0 0
     default 0
 
+config ZMK_DISPLAY_CLOCK_HOUR_FORMAT
+    int "Default hour format (0 24 hour, 1 12 hour)"
+    range 0 1
+    default 0
+
+config ZMK_DISPLAY_CLOCK_HOUR_INDICATOR
+    int "Default AM/PM indicator on a 12 hour face (0 hide, 1 show)"
+    range 0 1
+    default 0
+
+config ZMK_DISPLAY_CLOCK_DATE_FORMAT
+    int "Default date caption format (0 DD/MM/YYYY, 1 MM/DD/YYYY, 2 YYYY/MM/DD, 3 D Mon YYYY)"
+    range 0 3
+    default 0
+
+config ZMK_DISPLAY_CLOCK_DATE_VISIBILITY
+    int "Default date caption visibility (0 show, 1 hide)"
+    range 0 1
+    default 0
+
 endif # ZMK_DISPLAY_DESIGN_SYSTEM
 
 endif # ZMK_DISPLAY_CLOCK_SCREEN
@@ -198,6 +218,17 @@ config ZMK_DISPLAY_DIM_LEVEL
     int "Backlight duty while dimmed (percent, 1-99)"
     range 1 99
     default 40
+
+config ZMK_DISPLAY_BRIGHTNESS_PCT
+    int "Backlight duty while active (percent)"
+    range 1 100
+    default 100
+    help
+      Boot seed for the display config's active brightness; the Studio RPC
+      `screen.get_display_config` / `set_display_config` pair owns the live
+      value from then on (settings "display/idle/config"). 100 is the duty the
+      panel shipped with: the LEDC backlight never lights at a true 100 % duty,
+      so the driver and the idle policy both use period-1 for full on.
 
 endif # ZMK_DISPLAY_SCREEN_MGR
 

@@ -28,7 +28,9 @@
 
 #include <zmk/assets.h>
 #include <zmk/display.h>
+#include <zmk/display/display_config.h>
 #include <zmk/display/screens.h>
+#include <zmk/events/display_config_changed.h>
 #include <zmk/events/screen_changed.h>
 
 #include "styles.h"
@@ -532,10 +534,61 @@ int zmk_display_screen_set_home(int index) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Display config: backlight level + the idle rungs                    */
+/* ------------------------------------------------------------------ */
+/* One blob at settings "display/idle/config", seeded by the ZMK_DISPLAY_*
+ * knobs. zmk_display_config_set() is the only writer (Studio RPC today), so a
+ * change persists, re-applies the duty and re-arms the rungs from now. */
+
+/* The longest dim/blank wait the device accepts; 0 means "this rung is off". */
+#define DISPLAY_TIMEOUT_MAX_MS (60 * 60 * 1000)
+
+static struct zmk_display_config display_config = {
+    .brightness_pct = CONFIG_ZMK_DISPLAY_BRIGHTNESS_PCT,
+    .dim_pct = CONFIG_ZMK_DISPLAY_DIM_LEVEL,
+    .dim_timeout_ms = CONFIG_ZMK_DISPLAY_DIM_TIMEOUT_MS,
+    .blank_timeout_ms = CONFIG_ZMK_DISPLAY_BLANK_TIMEOUT_MS,
+};
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+#define DISPLAY_CONFIG_SETTINGS_SUBTREE "display/idle"
+#define DISPLAY_CONFIG_SETTINGS_KEY "config"
+#endif
+
+/* A dim rung brighter than the active level would make idle brighter than use,
+ * so the two are clamped against each other rather than rejected. */
+static uint8_t display_config_dim_pct(const struct zmk_display_config *cfg) {
+    return MIN(cfg->dim_pct, cfg->brightness_pct);
+}
+
+static void display_config_clamp(struct zmk_display_config *cfg) {
+    if (cfg->brightness_pct > 100) {
+        cfg->brightness_pct = 100;
+    }
+    if (cfg->dim_pct > 100) {
+        cfg->dim_pct = 100;
+    }
+    if (cfg->dim_timeout_ms > DISPLAY_TIMEOUT_MAX_MS) {
+        cfg->dim_timeout_ms = DISPLAY_TIMEOUT_MAX_MS;
+    }
+    if (cfg->blank_timeout_ms > DISPLAY_TIMEOUT_MAX_MS) {
+        cfg->blank_timeout_ms = DISPLAY_TIMEOUT_MAX_MS;
+    }
+}
+
+int zmk_display_config_get(struct zmk_display_config *out) {
+    if (out == NULL) {
+        return -EINVAL;
+    }
+    *out = display_config;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Idle backlight policy: full -> dim -> blank, wake on touch          */
 /* ------------------------------------------------------------------ */
-/* A blank timeout of 0 (CONFIG_ZMK_DISPLAY_BLANK_TIMEOUT_MS) drops the last
- * rung: idle dims and stays dimmed until a touch restores full. */
+/* The rungs come from display_config (above), so Studio can retune them; a
+ * rung of 0 drops it, and a blank of 0 leaves the panel lit at the dim duty. */
 
 enum idle_state { IDLE_ACTIVE, IDLE_DIMMED, IDLE_BLANKED };
 
@@ -578,21 +631,39 @@ static void backlight_set_percent(uint8_t percent) {
 #endif
 }
 
+/* Duty for an idle rung under the live config. BLANKED is left to
+ * zmk_display_updates_stop(), which drives the panel's own blank. */
+static void backlight_apply_state(enum idle_state st) {
+    switch (st) {
+    case IDLE_ACTIVE:
+        backlight_set_percent(display_config.brightness_pct);
+        break;
+    case IDLE_DIMMED:
+        backlight_set_percent(display_config_dim_pct(&display_config));
+        break;
+    case IDLE_BLANKED:
+        break;
+    }
+}
+
 static void set_state(enum idle_state next) {
     enum idle_state prev = atomic_get(&state);
     if (prev == next) {
         return;
     }
 
+    if (prev == IDLE_BLANKED && next != IDLE_BLANKED) {
+        /* Coming out of a blank always restarts ticking: a rung entered
+         * without it would show a lit but frozen page. */
+        zmk_display_updates_start();
+    }
+
     switch (next) {
     case IDLE_ACTIVE:
-        if (prev == IDLE_BLANKED) {
-            zmk_display_updates_start();
-        }
-        backlight_set_percent(100);
+        backlight_apply_state(IDLE_ACTIVE);
         break;
     case IDLE_DIMMED:
-        backlight_set_percent(CONFIG_ZMK_DISPLAY_DIM_LEVEL);
+        backlight_apply_state(IDLE_DIMMED);
         break;
     case IDLE_BLANKED:
         zmk_display_updates_stop();
@@ -613,15 +684,77 @@ static void idle_work_cb(struct k_work *work) {
         return;
     }
 
-    /* A blank timeout of 0 means "never go dark": idle stops at the dim rung. */
-    if (CONFIG_ZMK_DISPLAY_BLANK_TIMEOUT_MS > 0 && idle >= CONFIG_ZMK_DISPLAY_BLANK_TIMEOUT_MS) {
+    /* A rung of 0 means "never": idle stops at the rung below it, so a blank
+     * timeout of 0 keeps the panel lit at the dim duty (ambient-display intent). */
+    if (display_config.blank_timeout_ms > 0 && idle >= (int32_t)display_config.blank_timeout_ms) {
         set_state(IDLE_BLANKED);
-    } else if (idle >= CONFIG_ZMK_DISPLAY_DIM_TIMEOUT_MS) {
+    } else if (display_config.dim_timeout_ms > 0 &&
+               idle >= (int32_t)display_config.dim_timeout_ms) {
         set_state(IDLE_DIMMED);
     } else {
         set_state(IDLE_ACTIVE);
     }
 }
+
+/* The setter's apply: duty now, rungs re-armed from now, other clients told.
+ * Runs on the caller's thread; only the LVGL/panel side needs the display
+ * work queue, which set_state() already routes through. */
+static void display_config_apply(void) {
+    backlight_apply_state(atomic_get(&state));
+    k_work_submit_to_queue(zmk_display_work_q(), &display_idle_work);
+
+    raise_zmk_display_config_changed(
+        (struct zmk_display_config_changed){.config = display_config});
+}
+
+int zmk_display_config_set(const struct zmk_display_config *next) {
+    struct zmk_display_config cfg;
+
+    if (next == NULL) {
+        return -EINVAL;
+    }
+
+    cfg = *next;
+    display_config_clamp(&cfg);
+
+    if (memcmp(&cfg, &display_config, sizeof(cfg)) == 0) {
+        return 0;
+    }
+
+    display_config = cfg;
+    LOG_INF("display cfg <- host: bright %u%% dim %u%%/%ums blank %ums",
+            display_config.brightness_pct, display_config_dim_pct(&display_config),
+            display_config.dim_timeout_ms, display_config.blank_timeout_ms);
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+    zmk_settings_blob_save(DISPLAY_CONFIG_SETTINGS_SUBTREE "/" DISPLAY_CONFIG_SETTINGS_KEY,
+                           &display_config, sizeof(display_config), "display config");
+#endif
+    display_config_apply();
+    return 0;
+}
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+static int display_config_settings_handle_set(const char *key, size_t len,
+                                              settings_read_cb read_cb, void *cb_arg) {
+    struct zmk_display_config loaded;
+    int err = zmk_settings_blob_read(key, len, read_cb, cb_arg, DISPLAY_CONFIG_SETTINGS_KEY,
+                                     &loaded, sizeof(loaded), "display config");
+
+    if (err <= 0) {
+        return err;
+    }
+
+    display_config_clamp(&loaded);
+    display_config = loaded;
+    LOG_INF("display config loaded: bright %u%% dim %u%%", loaded.brightness_pct, loaded.dim_pct);
+    display_config_apply();
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(display_idle, DISPLAY_CONFIG_SETTINGS_SUBTREE, NULL,
+                               display_config_settings_handle_set, NULL, NULL);
+#endif /* CONFIG_SETTINGS */
 
 static void touch_activity(void) {
     atomic_set(&last_activity_ms, (int32_t)(uint32_t)k_uptime_get());

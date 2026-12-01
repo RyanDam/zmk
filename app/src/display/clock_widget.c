@@ -31,10 +31,16 @@ static const enum zmk_display_style_id
 struct zmk_clock_widget {
     lv_obj_t *obj;       /* what the container aligns: label or box      */
     lv_obj_t *labels[2]; /* single face: [0] only; stacked: hour, minute */
+    lv_obj_t *ampm;      /* optional AM/PM marker, NULL when not asked   */
     uint8_t size;
     uint8_t style;
-    uint8_t applied;  /* registry id currently added to the labels     */
-    char cache[2][4]; /* last-drawn text: unchanged -> no invalidation  */
+    uint8_t applied;    /* registry id currently added to the labels     */
+    bool hour12;
+    char cache[2][8];   /* last-drawn text: unchanged -> no invalidation.
+                         * Must hold the WHOLE face: zmk_ui_set_text() proves
+                         * "unchanged" with strncmp(cache_len), so a truncated
+                         * cache relabels (and repaints) every single tick. */
+    char ampm_cache[4];
 };
 
 static int label_count(zmk_clock_widget_t *w) { return w->size == ZMK_CLOCK_SIZE_STACKED ? 2 : 1; }
@@ -59,9 +65,22 @@ static void clock_widget_apply(zmk_clock_widget_t *w) {
 /* Freed with the subtree on the container's lv_obj_clean() */
 static void clock_widget_delete_cb(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
 
+/* The marker is a smaller face beside the digits, never spelled inside them:
+ * "12:34 PM" at the 144 px hero would not fit 480 px. */
+static lv_obj_t *add_ampm_marker(lv_obj_t *parent) {
+    lv_obj_t *marker = zmk_ui_label(parent, ZMK_STYLE_TEXT_TITLE);
+
+    lv_obj_set_style_flex_cross_place(parent, LV_FLEX_ALIGN_START, 0);
+    lv_label_set_text(marker, "");
+
+    return marker;
+}
+
 zmk_clock_widget_t *zmk_clock_widget_create(lv_obj_t *parent, enum zmk_clock_size size,
-                                            enum zmk_clock_style style) {
+                                            enum zmk_clock_style style,
+                                            const struct zmk_clock_format *format) {
     zmk_clock_widget_t *w;
+    bool marker = format && format->hour12 && format->ampm_marker;
 
     if (parent == NULL || size >= ZMK_CLOCK_SIZE_COUNT || style >= ZMK_CLOCK_STYLE_COUNT) {
         return NULL;
@@ -74,16 +93,29 @@ zmk_clock_widget_t *zmk_clock_widget_create(lv_obj_t *parent, enum zmk_clock_siz
     memset(w, 0, sizeof(*w));
     w->size = size;
     w->style = style;
+    w->hour12 = format && format->hour12;
     w->applied = ZMK_STYLE_COUNT; /* nothing added yet */
 
     if (size == ZMK_CLOCK_SIZE_STACKED) {
         /* Hour above minute: at 72 px the line height alone glued the digits
          * together, so give the rows a grid-unit gap. */
         w->obj = zmk_ui_flex(parent, LV_FLEX_FLOW_COLUMN, ZMK_GRID_UNIT * 2);
-        w->labels[0] = lv_label_create(w->obj);
+        if (marker) {
+            lv_obj_t *row = zmk_ui_flex(w->obj, LV_FLEX_FLOW_ROW, ZMK_GRID_UNIT / 2);
+
+            w->labels[0] = lv_label_create(row);
+            w->ampm = add_ampm_marker(row);
+        } else {
+            w->labels[0] = lv_label_create(w->obj);
+        }
         w->labels[1] = lv_label_create(w->obj);
         lv_label_set_text(w->labels[0], "--");
         lv_label_set_text(w->labels[1], "--");
+    } else if (marker) {
+        w->obj = zmk_ui_flex(parent, LV_FLEX_FLOW_ROW, ZMK_GRID_UNIT);
+        w->labels[0] = lv_label_create(w->obj);
+        w->ampm = add_ampm_marker(w->obj);
+        lv_label_set_text(w->labels[0], "--:--");
     } else {
         w->obj = lv_label_create(parent);
         w->labels[0] = w->obj;
@@ -112,19 +144,31 @@ enum zmk_clock_style zmk_clock_widget_get_style(const zmk_clock_widget_t *w) {
 
 void zmk_clock_widget_update(zmk_clock_widget_t *w, const struct zmk_time *t) {
     char buf[8];
+    uint8_t hour = t->hour;
 
     if (w == NULL || t == NULL) {
         return;
     }
 
+    if (w->hour12) {
+        if (w->ampm != NULL) {
+            zmk_ui_set_text(w->ampm_cache, sizeof(w->ampm_cache), w->ampm,
+                            hour < 12 ? "AM" : "PM");
+        }
+        hour %= 12;
+        if (hour == 0) {
+            hour = 12; /* midnight and noon read 12, not 00 */
+        }
+    }
+
     if (w->size == ZMK_CLOCK_SIZE_STACKED) {
-        snprintk(buf, sizeof(buf), "%02u", t->hour);
+        snprintk(buf, sizeof(buf), "%02u", hour);
         zmk_ui_set_text(w->cache[0], sizeof(w->cache[0]), w->labels[0], buf);
         snprintk(buf, sizeof(buf), "%02u", t->minute);
         zmk_ui_set_text(w->cache[1], sizeof(w->cache[1]), w->labels[1], buf);
         return;
     }
 
-    snprintk(buf, sizeof(buf), "%02u:%02u", t->hour, t->minute);
+    snprintk(buf, sizeof(buf), "%02u:%02u", hour, t->minute);
     zmk_ui_set_text(w->cache[0], sizeof(w->cache[0]), w->labels[0], buf);
 }

@@ -24,6 +24,7 @@
 #include <zmk/assets.h>
 #include <zmk/display/screens.h>
 #include <zmk/event_manager.h>
+#include <zmk/events/anim_config_changed.h>
 #include <zmk/events/assets_changed.h>
 
 #include "anim.h"
@@ -656,6 +657,9 @@ void zmk_anim_bg_set(bool on) {
     zmk_settings_blob_save("display/anim/bg", &val, sizeof(val), "anim bg");
 #endif
     LOG_INF("anim bg %s", on ? "on" : "off");
+
+    raise_zmk_display_anim_config_changed((struct zmk_display_anim_config_changed){
+        .background_enabled = anim_bg, .tint_opa = anim_tint_opa});
 }
 
 const char *zmk_anim_active_get(void) { return active_asset; }
@@ -690,6 +694,9 @@ void zmk_anim_tint_set(uint8_t opa) {
     LOG_INF("anim tint: opa %u%s", opa, opa == 0 ? " (off)" : "");
     /* The style lands on the next 200 ms tick: only the display thread owns
      * the tree. */
+
+    raise_zmk_display_anim_config_changed((struct zmk_display_anim_config_changed){
+        .background_enabled = anim_bg, .tint_opa = anim_tint_opa});
 }
 
 #if IS_ENABLED(CONFIG_SETTINGS)

@@ -16,6 +16,7 @@ LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 #include <pb_encode.h>
 
 #include <zmk/assets.h>
+#include <zmk/events/anim_config_changed.h>
 #include <zmk/studio/rpc.h>
 
 #if IS_ENABLED(CONFIG_ZMK_STUDIO_ASSET_UPLOAD)
@@ -115,6 +116,42 @@ zmk_studio_Response assets_delete_asset(const zmk_studio_Request *req) {
 #endif
 }
 
+/* Background art settings (pad10a's raw 0x63 switch, plus the readability
+ * scrim). zmk_anim_bg_set/enabled and zmk_anim_tint_set/get are the persist +
+ * apply choke points: both live in the animation engine and take effect within
+ * one 200 ms tick. */
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
+
+static zmk_assets_BackgroundConfig background_to_proto(void) {
+    zmk_assets_BackgroundConfig out = zmk_assets_BackgroundConfig_init_zero;
+
+    out.enabled = zmk_anim_bg_enabled();
+    out.tint_opa = zmk_anim_tint_get();
+
+    return out;
+}
+
+zmk_studio_Response assets_get_background(const zmk_studio_Request *req) {
+    return ASSETS_RESPONSE(get_background, background_to_proto());
+}
+
+zmk_studio_Response assets_set_background(const zmk_studio_Request *req) {
+    const zmk_assets_SetBackgroundRequest *in =
+        &req->subsystem.assets.request_type.set_background;
+
+    if (in->has_enabled) {
+        zmk_anim_bg_set(in->enabled.value);
+    }
+    if (in->has_tint_opa) {
+        zmk_anim_tint_set((uint8_t)CLAMP(in->tint_opa.value, 0u, 255u));
+    }
+
+    return ASSETS_RESPONSE(set_background, background_to_proto());
+}
+
+#endif /* CONFIG_ZMK_DISPLAY_ANIM */
+
 /* Chunked upload: thin maps onto asset_upload.h (SECURED writes; one
  * session at a time; the handler never blocks on flash). */
 
@@ -199,6 +236,12 @@ ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, activate_asset, assets_activate_asset,
                              ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, delete_asset, assets_delete_asset,
                              ZMK_STUDIO_RPC_HANDLER_SECURED);
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
+ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, get_background, assets_get_background,
+                             ZMK_STUDIO_RPC_HANDLER_UNSECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, set_background, assets_set_background,
+                             ZMK_STUDIO_RPC_HANDLER_SECURED);
+#endif
 #if IS_ENABLED(CONFIG_ZMK_STUDIO_ASSET_UPLOAD)
 ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, upload_begin, assets_upload_begin,
                              ZMK_STUDIO_RPC_HANDLER_SECURED);
@@ -211,4 +254,25 @@ ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, upload_abort, assets_upload_abort,
 ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, upload_status, assets_upload_status,
                              ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER_EX(assets, upload_gc, assets_upload_gc, ZMK_STUDIO_RPC_HANDLER_SECURED);
+#endif
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
+static int anim_config_event_mapper(const zmk_event_t *eh, zmk_studio_Notification *n) {
+    const struct zmk_display_anim_config_changed *ev = as_zmk_display_anim_config_changed(eh);
+
+    if (!ev) {
+        return -ENOTSUP;
+    }
+
+    zmk_assets_BackgroundConfig msg = zmk_assets_BackgroundConfig_init_zero;
+
+    msg.enabled = ev->background_enabled;
+    msg.tint_opa = ev->tint_opa;
+
+    *n = ZMK_RPC_NOTIFICATION(assets, background_changed, msg);
+    return 0;
+}
+
+ZMK_RPC_EVENT_MAPPER(assets_background, anim_config_event_mapper,
+                     zmk_display_anim_config_changed);
 #endif
