@@ -30,11 +30,21 @@ Commands:
   screens
   screen <name>
   time --sync | time
+  display get | display set [brightness <pct>] [dim <pct>] [dimS <secs>] [blankS <secs>]
+                  (a18: backlight level + the touch-idle rungs; 0 turns a rung
+                   off; every write persists and answers with the live truth)
+  clock get | clock set <layout> <clockStyle> <calStyle> <hourFmt> <ampm> <dateFmt> <dateVis>
+                  (a18: layout 0 clock-only 1 calendar-only 2 fusion; hourFmt
+                   0 24h 1 12h; ampm 0 hide 1 show; dateFmt 0 DD/MM/YYYY
+                   1 MM/DD/YYYY 2 YYYY/MM/DD 3 "5 Dec 2026"; dateVis 0 show 1 hide)
   theme get | theme set <bg> <textP> <textS> <accent> <inactive>   (hex, 0xRRGGBB)
   stats config [layout m1 m2 m3 m4]
   stats push [--demo] [--hz N] [--for SECS]
   pomo get | status | set <sets> <work_s> <rest_s> <noti> | start | pause | resume | cancel
   assets list | activate <name> | delete <name> | status | gc
+  assets bg [on|off [tint <0-255>]]
+                  (a18: the shared background art on every page + its scrim;
+                   no args reads, and a write persists)
   assets upload <file> [--name <n>] [--kind gif|json] [--fps N]
                   [--corrupt] [--resume]
                   (a15: 1 KB chunked upload, CRC-32 verified device-side;
@@ -240,6 +250,78 @@ const cmds = {
     if (opts.sync && !g.synced) throw new Error("synced flag still false after set_time");
   },
 
+  async display(rpcClient, [what, ...rest]) {
+    if (what === "set") {
+      // Wrapped values: presence is what makes the write partial, so a
+      // brightness slider never has to know the idle policy.
+      const fields = {
+        brightness: "brightnessPct",
+        dim: "dimPct",
+        dimS: "dimTimeoutS",
+        blankS: "blankTimeoutS",
+      };
+      const payload = {};
+      for (let i = 0; i < rest.length; i += 2) {
+        const key = fields[rest[i]];
+        const value = Number(rest[i + 1]);
+        if (!key) throw new Error(`display set: unknown "${rest[i]}" (brightness|dim|dimS|blankS)`);
+        if (!Number.isInteger(value) || value < 0) {
+          throw new Error(`display set ${rest[i]}: needs a whole number`);
+        }
+        payload[key] = { value };
+      }
+      if (Object.keys(payload).length === 0) {
+        throw new Error("display set [brightness <pct>] [dim <pct>] [dimS <secs>] [blankS <secs>]");
+      }
+      const p = await rpc(await rpcClient.call("screen", "setDisplayConfig", payload));
+      pjson("live", p.setDisplayConfig?.config ?? p.setDisplayConfig);
+      ok("display config applied + persisted (0 on a rung turns that rung off)");
+      return;
+    }
+    const p = await rpc(await rpcClient.call("screen", "getDisplayConfig", {}));
+    const c = p.getDisplayConfig ?? {};
+    pjson("display", c);
+    console.log(
+      `  active ${c.brightnessPct}% -> dim ${c.dimPct}% after ${c.dimTimeoutS}s` +
+        ` -> blank after ${c.blankTimeoutS}s (0 = never)`
+    );
+  },
+
+  async clock(rpcClient, [what, ...rest]) {
+    if (what === "set") {
+      if (rest.length !== 7) {
+        throw new Error("clock set <layout> <clockStyle> <calStyle> <hourFmt> <ampm> <dateFmt> <dateVis>");
+      }
+      const names = [
+        "layout",
+        "clockStyle",
+        "calendarStyle",
+        "hourFormat",
+        "hourIndicator",
+        "dateFormat",
+        "dateVisibility",
+      ];
+      const config = {};
+      names.forEach((name, i) => {
+        const value = Number(rest[i]);
+        if (!Number.isInteger(value) || value < 0) throw new Error(`clock set ${name}: needs a number`);
+        config[name] = value;
+      });
+      const p = await rpc(await rpcClient.call("screen", "setClockConfig", { config }));
+      pjson("live", p.setClockConfig?.config ?? p.setClockConfig);
+      ok("clock page rebuilt with the new config + persisted");
+      return;
+    }
+    const p = await rpc(await rpcClient.call("screen", "getClockConfig", {}));
+    const c = p.getClockConfig ?? {};
+    pjson("clock", c);
+    console.log(
+      `  layout ${c.layout} hour ${c.hourFormat === 1 ? "12h" : "24h"}` +
+        ` marker ${c.hourIndicator === 1 ? "AM/PM" : "off"}` +
+        ` date fmt ${c.dateFormat} vis ${c.dateVisibility === 1 ? "hidden" : "shown"}`
+    );
+  },
+
   async theme(rpcClient, [what, ...rest]) {
     if (what === "set") {
       if (rest.length !== 5) throw new Error("theme set <bg> <textP> <textS> <accent> <inactive>");
@@ -337,6 +419,28 @@ const cmds = {
       const r = await uploadAsset(rpcClient, rest[0], opts, ctx);
       if (!r.committed) throw new Error(`upload not committed: ${r.error}`);
       ok(`uploaded "${r.name}" (list to confirm; activate to play it live)`);
+      return;
+    }
+    if (what === "bg") {
+      if (rest[0] === "on" || rest[0] === "off") {
+        const payload = { enabled: { value: rest[0] === "on" } };
+        const ti = rest.indexOf("tint");
+        if (ti >= 0) {
+          const value = Number(rest[ti + 1]);
+          if (!Number.isInteger(value) || value < 0 || value > 255) {
+            throw new Error("assets bg tint <0-255>");
+          }
+          payload.tintOpa = { value };
+        }
+        const p = await rpc(await rpcClient.call("assets", "setBackground", payload));
+        pjson("live", p.setBackground);
+        ok("background art + scrim applied and persisted (every page)");
+        return;
+      }
+      const p = await rpc(await rpcClient.call("assets", "getBackground", true));
+      const b = p.getBackground ?? {};
+      pjson("background", b);
+      console.log(`  ${b.enabled ? "on" : "off"}, scrim opa ${b.tintOpa}/255`);
       return;
     }
     const p = await rpc(await rpcClient.call("assets", "listAssets", true));
@@ -454,6 +558,96 @@ const cmds = {
       console.log(`    (owner check: accent recolors live, then restores)`);
     });
 
+    await step("display config get/partial set/restore + display_config_changed", async () => {
+      const before = (await rpc(await rpcClient.call("screen", "getDisplayConfig", {})))
+        .getDisplayConfig;
+      if (typeof before.brightnessPct !== "number") throw new Error("no brightness_pct");
+
+      const ev = ctx.waitForNotification(
+        (n) => notificationPayload(n, "screen").displayConfigChanged,
+        5000
+      );
+      const p = await rpc(
+        await rpcClient.call("screen", "setDisplayConfig", { brightnessPct: { value: 40 } })
+      );
+      const live = p.setDisplayConfig?.config ?? p.setDisplayConfig;
+      const seen = await ev;
+      if (live.brightnessPct !== 40) throw new Error(`reply said ${live.brightnessPct}%`);
+      if (seen?.brightnessPct !== 40) throw new Error(`event said ${seen?.brightnessPct}%`);
+      // Partial: the rungs nobody sent must survive.
+      if (live.dimTimeoutS !== before.dimTimeoutS || live.blankTimeoutS !== before.blankTimeoutS) {
+        throw new Error("partial write clobbered the idle policy");
+      }
+
+      // Out of range gets clamped, never rejected: 255 is pad10a's byte, and a
+      // client that sends it must land on full, not on an error.
+      const clamped = await rpc(
+        await rpcClient.call("screen", "setDisplayConfig", {
+          brightnessPct: { value: 255 },
+          dimPct: { value: 90 },
+        })
+      );
+      const c = clamped.setDisplayConfig?.config ?? clamped.setDisplayConfig;
+      if (c.brightnessPct !== 100 || c.dimPct !== 90) {
+        throw new Error(`clamp gave ${c.brightnessPct}/${c.dimPct}`);
+      }
+      // An oversized timeout clamps too (0 on a rung means "never").
+      const long = await rpc(
+        await rpcClient.call("screen", "setDisplayConfig", { blankTimeoutS: { value: 1e6 } })
+      );
+      const l = long.setDisplayConfig?.config ?? long.setDisplayConfig;
+      if (l.blankTimeoutS > 3600) throw new Error(`blank timeout ${l.blankTimeoutS}s not clamped`);
+
+      await rpcClient.call("screen", "setDisplayConfig", {
+        brightnessPct: { value: before.brightnessPct },
+        dimPct: { value: before.dimPct },
+        dimTimeoutS: { value: before.dimTimeoutS },
+        blankTimeoutS: { value: before.blankTimeoutS },
+      });
+      const back = (await rpc(await rpcClient.call("screen", "getDisplayConfig", {})))
+        .getDisplayConfig;
+      for (const k of ["brightnessPct", "dimPct", "dimTimeoutS", "blankTimeoutS"]) {
+        if (back[k] !== before[k]) throw new Error(`restore failed for ${k}`);
+      }
+      console.log(
+        `    (owner check: duty drops to 40% then restores; the dim rung never exceeds the active one)`
+      );
+    });
+
+    await step("clock config 12h + AM/PM + date format, bad id rejected", async () => {
+      const before = (await rpc(await rpcClient.call("screen", "getClockConfig", {})))
+        .getClockConfig;
+
+      const ev = ctx.waitForNotification(
+        (n) => notificationPayload(n, "screen").clockConfigChanged,
+        5000
+      );
+      const next = { ...before, layout: 0, hourFormat: 1, hourIndicator: 1, dateFormat: 3, dateVisibility: 0 };
+      const p = await rpc(await rpcClient.call("screen", "setClockConfig", { config: next }));
+      const live = p.setClockConfig?.config ?? p.setClockConfig;
+      const seen = await ev;
+      if (live.hourFormat !== 1 || live.hourIndicator !== 1 || live.dateFormat !== 3) {
+        throw new Error(`reply ${JSON.stringify(live)}`);
+      }
+      if (seen?.dateFormat !== 3) throw new Error(`event said fmt ${seen?.dateFormat}`);
+      const now = (await rpc(await rpcClient.call("screen", "getClockConfig", {}))).getClockConfig;
+      if (now.hourFormat !== 1) throw new Error("config did not persist across reads");
+
+      let rejected = false;
+      try {
+        await rpc(await rpcClient.call("screen", "setClockConfig", { config: { ...next, layout: 99 } }));
+      } catch (e) {
+        // A meta error is the device refusing the id; anything else (a
+        // timeout) is a harness or link problem and must fail the step.
+        if (!/device error/i.test(e.message)) throw e;
+        rejected = true;
+      }
+      if (!rejected) throw new Error("out-of-range layout id was accepted");
+
+      await rpc(await rpcClient.call("screen", "setClockConfig", { config: before })); // restore
+      console.log(`    (owner check: "09:15" + "PM" beside it, then "5 Dec 2026" above the hero)`);
+    });
+
     await step("stats config round-trip + data frame -> screen", async () => {
       const before = (await rpc(await rpcClient.call("stats", "getStatsConfig", true))).getStatsConfig;
       const next = { ...before, layout: (before.layout + 1) % 4 };
@@ -500,6 +694,42 @@ const cmds = {
       const l = p.listAssets;
       if (l.assets.length === 0) throw new Error("asset store empty — pack + flash assets.bin first");
       await rpc(await rpcClient.call("assets", "activateAsset", { name: l.assets[0].name }));
+    });
+
+    await step("background art on/off + scrim + background_changed event", async () => {
+      const before = (await rpc(await rpcClient.call("assets", "getBackground", true)))
+        .getBackground;
+
+      const ev = ctx.waitForNotification(
+        (n) => notificationPayload(n, "assets").backgroundChanged,
+        5000
+      );
+      const p = await rpc(
+        await rpcClient.call("assets", "setBackground", {
+          enabled: { value: !before.enabled },
+          tintOpa: { value: 160 },
+        })
+      );
+      const live = p.setBackground;
+      const seen = await ev;
+      if (live.enabled !== !before.enabled) throw new Error("reply did not flip");
+      if (live.tintOpa !== 160) throw new Error(`scrim ${live.tintOpa}, wanted 160`);
+      if (seen?.enabled !== !before.enabled) throw new Error("event did not carry the flip");
+      // Tint-only write must leave `enabled` alone (partial update).
+      const tintOnly = await rpc(
+        await rpcClient.call("assets", "setBackground", { tintOpa: { value: 40 } })
+      );
+      if (tintOnly.setBackground.enabled !== !before.enabled) {
+        throw new Error("scrim-only write re-set enabled");
+      }
+      const now = (await rpc(await rpcClient.call("assets", "getBackground", true))).getBackground;
+      if (now.tintOpa !== 40) throw new Error("scrim not persisted");
+
+      await rpcClient.call("assets", "setBackground", {
+        enabled: { value: before.enabled },
+        tintOpa: { value: before.tintOpa },
+      });
+      console.log(`    (owner check: art hidden then back on every page; the scrim fades in/out)`);
     });
 
     await step("a15 upload 64 KiB -> list + generation bump -> activate live", async () => {

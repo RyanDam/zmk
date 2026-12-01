@@ -8,7 +8,8 @@
     "studio-harness": "src/cli.js"
   },
   "scripts": {
-    "framing-test": "node test/framing.test.mjs"
+    "framing-test": "node test/framing.test.mjs",
+    "wire-test": "node test/wire.test.mjs"
   },
   "engines": {
     "node": ">=20"

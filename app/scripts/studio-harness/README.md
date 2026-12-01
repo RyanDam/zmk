@@ -8,7 +8,9 @@ What makes it drift-proof:
 
 - **Framing** (`src/framing.js`) is a port of the firmware's
   `app/src/studio/msg_framing.c` (SOF/ESC/EOF byte stuffing), unit-tested
-  against the reference client's vectors (`npm run framing-test`).
+  against the reference client's vectors (`npm run framing-test`);
+  the a18 message shapes are pinned by an offline wire test
+  (`npm run wire-test`) that needs no device.
 - **Protobufs** (`src/protos.js`) are loaded **at runtime** from the same
   west module the firmware codegens against
   (`modules/msgs/zmk-studio-messages/proto/zmk`) — there is no generated
@@ -23,6 +25,7 @@ What makes it drift-proof:
 cd zmk/app/scripts/studio-harness
 npm install          # serialport + protobufjs (Node >= 20)
 npm run framing-test
+npm run wire-test
 ```
 
 ## Bench wiring
@@ -53,6 +56,11 @@ node src/cli.js --port /dev/cu.usbserial-XXXX lock          # unlock for SECURED
 node src/cli.js --port ... screens
 node src/cli.js --port ... screen stats
 node src/cli.js --port ... time --sync
+node src/cli.js --port ... display get                    # a18 brightness + idle rungs
+node src/cli.js --port ... display set brightness 60 blankS 0
+node src/cli.js --port ... clock get
+node src/cli.js --port ... clock set 0 0 0 1 1 3 0        # 12h + AM/PM + "5 Dec 2026"
+node src/cli.js --port ... assets bg on tint 160           # a18 background art + scrim
 node src/cli.js --port ... theme get
 node src/cli.js --port ... stats config 3 1 4 3 2           # 2x4 layout, CPU/GPU/RAM/CPU-T
 node src/cli.js --port ... stats push --demo --hz 2 --for 30
@@ -68,19 +76,28 @@ node src/cli.js --port ... selftest                         # the whole acceptan
 
 `selftest` runs the a14 acceptance sequence (navigate + event, time sync
 shows synced, theme live + event, stats frame, pomo config/start/state
-event, assets list/activate) plus the a15 upload trio (64 KiB upload →
+event, assets list/activate) plus the a18 settings trio (`display` partial
+write does not clobber the idle policy + `display_config_changed`, `clock`
+12 h/AM-PM/date round-trip with an out-of-range id refused +
+`clock_config_changed`, `assets bg` on/off + scrim round-trip +
+`background_changed`), plus the a15 upload trio (64 KiB upload →
 list + generation bump → activate live; a deliberately corrupted stream
 refused with `committed=false`; delete → built-in fallback reasserts),
 keymap rebind round-trip, macro rename round-trip; prints PASS/FAIL per
 step, and flags the few steps that need an on-glass owner look. Save
-the transcript to `esp-port/test-results/` as the evidence.
+the transcript to `esp-port/test-results/` as the evidence (that is
+backlog d07 for the a18 steps).
 
 ## Notes
 
 - SECURED handlers (theme set, stats config, pomo control, keymap,
-  assets activate) need `lock` first — every non-`--help` invocation is
-  short-lived, so run `lock` right before a batch or `selftest` does it.
-- The device auto-locks after `CONFIG_ZMK_STUDIO_LOCK_IDLE_TIMEOUT_SEC`
-  (default 600 s) of RPC idle.
+  assets activate, and the a18 `display set` / `clock set` / `assets bg`)
+  would need `lock` first — run it right before a batch, or let `selftest` do
+  it. On the current `tab1a` build it happens to be unnecessary:
+  `CONFIG_ZMK_STUDIO_LOCKING=n` in the shield `.conf` leaves the device
+  `UNLOCKED` from boot. Keep calling `lock` anyway so this harness keeps
+  working when a build turns locking on.
+- With locking enabled, the device auto-locks after
+  `CONFIG_ZMK_STUDIO_LOCK_IDLE_TIMEOUT_SEC` (default 600 s) of RPC idle.
 - BLE stays up but is irrelevant here: `CONFIG_ZMK_STUDIO_RPC_TRANSPORT_UART_PREFERRED`
   pins the RPC to this UART.
