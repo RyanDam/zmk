@@ -256,35 +256,114 @@ CDC port appears then vanishes on suspend → §5 walk item 5.
 
 ## Flashing a tab1a whose app already owns the USB-C port
 
-The line above ("BOOT+RST if a running CDC app holds them") is the whole
-theory; this is what the bench actually does, measured 2026-12-01 while
-flashing a18. Chrome holding the CDC node made `esptool --before
-default-reset` on the *app* node useless — the app's USB stack has to be
-gone before the ROM can answer.
+The app's USB stack has to be gone before the ROM can answer — enter
+download mode first. This is fully remote on the P1 USB-TTL dongle
+(**DTR→BOOT/IO0, RTS→EN/RST**, asserted = low); the board buttons are
+just the fallback.
 
-Working procedure (one hand needed on the board):
+Working procedure (dongle, Ryan's sequence — measured 2026-12-02, enters
+first try; the ≤100 ms edge sequences esptool's `default_reset` replays
+never latched through this clip in dozens of tries):
 
-1. Hold **BOOT**, pulse **EN** (tap RST, or `./esp-console.py reset` — the
-   clip's EN line is reliable: every pulse re-enumerates the board).
+1. **BOOT first, then EN; release in the same order, ≥200 ms per step:**
+   assert DTR (BOOT low) → 0.2 s → assert RTS (EN low) → 0.2 s → release
+   RTS → 0.2 s → release DTR. (By hand: hold BOOT, hold RST, release
+   RST, release BOOT — same delays.)
 2. The ROM loader shows up as `303A:1001 "USB JTAG/serial debug unit"` on a
-   fresh `/dev/cu.usbmodemXXXX` (not the app's `...C49E7E3B87A42` node). BOOT
-   only needs to be low at that reset, so it can be released once the node
-   appears — but if it is left held through the flash, expect step 4.
-3. `./flash.sh tab1a --port /dev/cu.usbmodemXXXX` — 1.44 MB in ~9 s at the
-   default 921600; the run ends with `Hash of data verified`.
-4. **Make sure BOOT is released, then pulse EN.** The strap is sampled once
-   per reset and the chip otherwise waits in the loader forever, so a good
-   flash left with BOOT low looks exactly like a dead app: `303A:1001` on the
-   bus and no composite, until EN is pulsed again.
+   fresh `/dev/cu.usbmodemXXXX` (not the app's `...C49E7E3B87A42` node). It
+   sits there until flashed or reset, so flashing is unhurried.
+3. `./flash.sh tab1a --port /dev/cu.usbmodemXXXX --no-reset` (or esptool
+   `--after no-reset`) — 1.44 MB in ~9 s at 921600; ends with `Hash of
+   data verified`.
+4. **Tap EN yourself (RTS pulse, BOOT released).** The tab does not reboot
+   itself from the loader over this dongle — esptool's own "hard reset via
+   RTS" pulse was measured doing nothing through it, and without a clean
+   BOOT-high reset the chip just waits in the loader forever.
 
-Bench state to fix before the next flash session: driving IO0 through the
-P1 clip is **not** reliable (one download-mode entry out of several tries —
-`esp-console.py`'s own warning about BOOT rising slowly through the debounce
-cap, and `boot`'s 8 s hold is far too short for a megabyte write anyway).
-The clip's UART0 **data** pair was also silent in all four `probe` polarity
-combos, so there is no boot log and no console-port flash until that wire is
-re-seated; only EN (RTS) and IO0 (DTR) respond. When the app is up, prefer
-`tools/wire-probe.mjs` (harness folder) over trusting "handler is dead".
+Open bench item: the clip's UART0 **data** pair is silent in all four
+`probe` polarity combos — no boot log/console yet; only EN (RTS) and
+IO0 (DTR) respond, so read state from USB enumeration (`303A:1001` loader
+vs `CB3A:CB1A` app). `esp-console.py boot` fights this procedure (its own
+DTR discipline and hold timing) — drive DTR/RTS directly instead. When the
+app is up, prefer `tools/wire-probe.mjs` (harness folder) over trusting
+"handler is dead".
+
+## Reboot into download mode from the keymap (Service layer)
+
+Images built with the `Service` layer (zmk-config `cobantab1a.keymap`,
+layer 4) do not need the BOOT button at all while the app runs: tap
+**pip 5**, then the bottom-right grid cell. The behavior
+(`&espboot` = `RST_ESP_DOWNLOAD` on `zmk,behavior-reset`,
+`app/src/behaviors/behavior_reset.c`) runs a **two-stage entry**, and
+both stages exist because of what was measured on this board:
+
+- Setting `RTC_CNTL_OPTION1_REG.FORCE_DOWNLOAD_BOOT` (RTC domain,
+  survives resets) and soft-resetting (`esp_restart()` = Zephyr
+  `sys_reboot()`): the ROM *does* enter download mode, but the D+/D−
+  pads are still claimed by the app's OTG PHY, so the loader's CDC is
+  electrically invisible — screen frozen, nothing on USB (matches
+  esptool issue #844).
+- The force bit plus a *hard* reset (watchdog or EN button): the pads
+  park back at Serial/JTAG, but the ROM **ignores** the force bit when
+  the reset was hard — the app just boots (measured: the chip walked
+  back into the app after each of three armed hard resets).
+
+So stage A sets a token in `RTC_CNTL_STORE0_REG` and bites the timer
+watchdog (`&wdt0`, `WDT_FLAG_RESET_SOC`) — a hard reset that parks the
+pads and ignores the token's meaning. On the next boot, an init hook
+running **before any driver binds** sees the token, arms
+`FORCE_DOWNLOAD_BOOT` while the pads are still fresh, and soft-resets:
+the ROM then starts download mode with the pads free, and
+`303A:1001 "USB JTAG/serial debug unit"` appears on a fresh
+`/dev/cu.usbmodemXXXX` with no hands on the board (~0.5 s after the
+tap, screen goes dark). If that soft reset also ignored the bit, the
+hook clears token+bit and the app boots normally — a misbehaving ROM
+can never boot-loop the device. The same hook also self-heals a stale
+token from any failed attempt.
+
+The loader sits there indefinitely (until power is cycled — this board has
+no battery, so a USB replug power-cycles the chip back to the app). The
+app's own USB-CDC deliberately ignores DTR/RTS, so esptool can *never*
+pull a running app into download mode — from the app, the keymap trigger
+(or the BOOT button) is the only way in. That is what makes the trigger
+the production path for `./flash.sh tab1a`.
+
+The two entries enumerate as **different USB devices** — plan scripts for
+both: keymap/FORCE-bit entry = `303A:0009 "ESP32-S3"` (ROM USB-OTG
+download peripheral, fresh `usbmodem` node), BOOT+RST strap entry =
+`303A:1001 "USB JTAG/serial debug unit"`. (Both flash identically with
+esptool; watching for only one ID produced a long chase of "vanishing"
+loaders during bring-up.)
+
+**Leaving the loader (bench-proven recipe):** on this unit esptool's
+"hard reset via RTS" over the built-in USB never resets the chip at
+all — measured: flashed, force bit verified cleared via `dump-mem`,
+chip still sitting in the loader. `--after watchdog-reset` (a
+register-driven ROM-internal chip reset) *does* land: app back on
+USB 2.2 s later. If the force bit is still armed it would just re-enter
+the loader, so clear it first — esptool ≥5's `hard-reset` pass does
+the (working) register write even though its own reset is inert
+(`targets/esp32s3.py`, workaround for espressif/arduino-esp32#6762):
+
+```sh
+esptool --chip esp32s3 --port X --before no-reset --after hard-reset    chip_id  # clears FORCE_DOWNLOAD_BOOT
+esptool --chip esp32s3 --port X --before no-reset --after watchdog-reset chip_id  # real reset -> app
+```
+
+Bench verification (✅ **passed 2026-12-03**, continuous run): keymap taps
+→ device drops off USB → download node appears (same second) → `write-flash`
+first sighting `Hash of data verified` → force-bit clear + `--after
+watchdog-reset` → app re-enumerates, screen back — zero button presses,
+whole loop scripted (`final_test3.py`). Repeated self-heal runs (loader
+abandoned → app returns by itself on next power event) confirmed the
+no-boot-loop property.
+Bench note: when the tab hard-resets while macOS has its CDC mounted, the
+host port can wedge (`Device not configured`, stale device name in ioreg,
+opening the node hangs) — recovery is replugging the tab, but note a
+replug power-cycles the chip, so flash the loader **before** touching the
+cable, and flash on first node sighting: attach-flicker grace loops just
+lose the window. BOOT+RST stays the fallback entry whenever the app is
+stuck.
 
 ## a15 — bulk asset upload (chunked + CRC)
 
