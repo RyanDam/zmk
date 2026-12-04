@@ -119,7 +119,7 @@ while [ $# -gt 0 ]; do
         usage >&2
         exit 2
       fi
-      CONF_FILE="$2"
+      if [ -n "$CONF_FILE" ]; then CONF_FILE="$CONF_FILE;$2"; else CONF_FILE="$2"; fi
       shift
       ;;
     -O|--overlay)
@@ -128,7 +128,7 @@ while [ $# -gt 0 ]; do
         usage >&2
         exit 2
       fi
-      OVERLAY_FILE="$2"
+      if [ -n "$OVERLAY_FILE" ]; then OVERLAY_FILE="$OVERLAY_FILE;$2"; else OVERLAY_FILE="$2"; fi
       shift
       ;;
     -M|--cmake-arg)
@@ -193,18 +193,31 @@ if [ "$DO_LOG" = yes ]; then
 fi
 
 if [ -n "$CONF_FILE" ]; then
-  if ! CONF_FILE="$(resolve_file "$CONF_FILE")"; then
-    echo "ERROR: Kconfig fragment not found: $CONF_FILE (looked in $INVOKE_DIR and $ROOT)" >&2
-    exit 1
-  fi
-  EXTRA_ARGS="$EXTRA_ARGS -DEXTRA_CONF_FILE=$CONF_FILE"
+  CONF_RESOLVED=""
+  OLDIFS=$IFS; IFS=';'
+  for cf in $CONF_FILE; do
+    if ! cf="$(resolve_file "$cf")"; then
+      echo "ERROR: Kconfig fragment not found: $cf (looked in $INVOKE_DIR and $ROOT)" >&2
+      exit 1
+    fi
+    if [ -n "$CONF_RESOLVED" ]; then CONF_RESOLVED="$CONF_RESOLVED;$cf"; else CONF_RESOLVED="$cf"; fi
+  done
+  IFS=$OLDIFS
+  EXTRA_ARGS="$EXTRA_ARGS -DEXTRA_CONF_FILE=$CONF_RESOLVED"
 fi
 
 if [ -n "$OVERLAY_FILE" ]; then
-  if ! OVERLAY_FILE="$(resolve_file "$OVERLAY_FILE")"; then
-    echo "ERROR: devicetree overlay not found: $OVERLAY_FILE (looked in $INVOKE_DIR and $ROOT)" >&2
-    exit 1
-  fi
+  OVERLAY_RESOLVED=""
+  OLDIFS=$IFS; IFS=';'
+  for ov in $OVERLAY_FILE; do
+    if ! ov="$(resolve_file "$ov")"; then
+      echo "ERROR: devicetree overlay not found: $ov (looked in $INVOKE_DIR and $ROOT)" >&2
+      exit 1
+    fi
+    if [ -n "$OVERLAY_RESOLVED" ]; then OVERLAY_RESOLVED="$OVERLAY_RESOLVED;$ov"; else OVERLAY_RESOLVED="$ov"; fi
+  done
+  IFS=$OLDIFS
+  OVERLAY_FILE="$OVERLAY_RESOLVED"
   EXTRA_ARGS="$EXTRA_ARGS -DEXTRA_DTC_OVERLAY_FILE=$OVERLAY_FILE"
 fi
 

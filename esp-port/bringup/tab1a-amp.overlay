@@ -1,0 +1,74 @@
+/*
+ * a19 AMP comm fabric (bench, both tab1a images): the mbox0 doorbell
+ * and the `mbox_consumer` endpoint the ui_link transport binds to.
+ *
+ * This is deliberately an OPT-IN overlay, not part of the board dts:
+ * a product tab1a image must keep a byte-identical zephyr.dts, and the
+ * devicetree preprocessor cannot see autoconf.h, so the fabric cannot
+ * self-gate on CONFIG_ZMK_UI_REMOTE. AMP builds pass it explicitly:
+ *
+ *   procpu:  build_cobantab1a.sh -C bringup/tab1a-amp-procpu.conf \
+ *                   -O bringup/tab1a-amp.overlay
+ *   appcpu:  build_cobantab1a_appcpu.sh (sets EXTRA_DTC_OVERLAY_FILE)
+ *   or ./flash.sh tab1a-amp (does both)
+ *
+ * Channel convention (upstream mbox sample): PROCPU transmits on
+ * channel 1 / receives on 0. The esp32 driver delivers exactly one
+ * callback per device regardless of the id (ids are tags; the ui_link
+ * protocol multiplexes), so one binding serves both cores.
+ */
+
+&mbox0 {
+	status = "okay";
+};
+
+/ {
+	chosen {
+		zephyr,ipc_shm = &shm0;
+		zephyr,ipc = &mbox0;
+	};
+
+	mbox_consumer: mbox-consumer {
+		compatible = "vnd,mbox-consumer";
+		mboxes = <&mbox0 1>, <&mbox0 0>;
+		mbox-names = "tx", "rx";
+	};
+
+	/* a19 flash-op barrier control block (app/src/ui_link/flash_barrier.c):
+	 * a 128 B slot at the base of shm0 (barrier + P0.5 probe block), uncached internal SRAM shared by
+	 * both images. mbox0's ipc region is ipmmem0 (0x3fce5000 + 0x400),
+	 * so shm0 itself is otherwise unused.
+	 */
+	amp_barrier: amp-barrier@3fce5400 {
+		compatible = "mmio-sram";
+		reg = <0x3fce5400 0x80>;
+	};
+
+	/* a19 AMP bench crash breadcrumb (app/src/ui_link/crumb.c): one 128 B
+	 * slot per core, straight after the barrier block in the same uncached
+	 * shm0, so each image records its own death without racing the other.
+	 */
+	amp_crumb: amp-crumb@3fce5480 {
+		compatible = "mmio-sram";
+		reg = <0x3fce5480 0x180>;
+	};
+
+	/* Core 1's own boot progress (see app/src/ui_link/crumb.c): written by
+	 * set from IRAM at the very start of the APPCPU entry, before BSS exists, so it is
+	 * a fixed address rather than a symbol, and read by `crash`.
+	 */
+	amp_stage: amp-stage@3fce5600 {
+		compatible = "mmio-sram";
+		reg = <0x3fce5600 0x30>;
+	};
+
+	/* a19 UI bus counters (app/src/ui_link/transport.c): one slot per core in
+	 * the same uncached shm0. Only the host image has a console, and this is
+	 * how it tells "the peer never took a doorbell" apart from "the peer took
+	 * it and stayed silent"; `ui status` reads the peer slot.
+	 */
+	amp_link: amp-link@3fce5640 {
+		compatible = "mmio-sram";
+		reg = <0x3fce5640 0x60>;
+	};
+};

@@ -1,0 +1,53 @@
+/*
+ * a19 P4 stage 1 (bench): APPCPU UI image device guard.
+ *
+ * The UI image builds WITH -DSHIELD=cobantab1a (the keymap +
+ * physical-layout nodes define ZMK_KEYMAP_LEN), so the shield's
+ * PROCPU-owned devices appear in this dts too. Disable them all: on
+ * the APPCPU image the panel, keypad, QSPI bus and USB stack are
+ * driven by PROCPU or not at all. A disabled node yields no device
+ * regardless of driver Kconfig defaults, unlike a config-level
+ * override the shield fragments could undo.
+ *
+ * Stage 2 (panel on core 1) re-enables axs15231b / axs15231b_touch /
+ * spi2 here in a separate fragment, never in the product board files.
+ */
+
+/ {
+	chosen {
+	/delete-property/ zmk,kscan;
+	};
+};
+
+&kscan0 {
+	status = "disabled";
+};
+
+/* physical_layouts.c binds the layout's input device from the layout's
+ * `kscan` phandle (DEVICE_DT_GET — needs an enabled node); drop it so
+ * the layout is data-only here. */
+&physical_layout0 {
+	/delete-property/ kscan;
+};
+
+&spi2 {
+	status = "disabled";
+};
+
+&axs15231b {
+	status = "disabled";
+};
+
+&axs15231b_touch {
+	status = "disabled";
+};
+
+&usb_otg {
+	status = "disabled";
+};
+
+/* behavior_reset.c's download-mode helper uses DEVICE_DT_GET_OR_NULL,
+ * which keys on node EXISTENCE, not status — a disabled-but-present
+ * wdt0 still emits an undefined device reference. On the APPCPU image
+ * the watchdog belongs to PROCPU: delete it. */
+/delete-node/ &wdt0;
