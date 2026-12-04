@@ -29,6 +29,7 @@
 #include <zmk/display/screens.h>
 #include <zmk/display/time_src.h>
 #include <zmk/pomodoro.h>
+#include <zmk/ui_state_remote.h>
 
 #include "styles.h"
 #include "ui_helpers.h"
@@ -313,9 +314,9 @@ static void dialog_close(void) {
 static void dialog_primary_cb(lv_event_t *e) {
     ARG_UNUSED(e);
     if (zmk_pomo_running()) {
-        zmk_pomo_cancel();
+        zmk_ui_remote_send_pomo_cmd(UI_POMO_CANCEL);
     } else {
-        zmk_pomo_start();
+        zmk_ui_remote_send_pomo_cmd(UI_POMO_START);
     }
     dialog_close();
 }

@@ -1,0 +1,69 @@
+# Copyright (c) 2026 The ZMK Contributors
+# SPDX-License-Identifier: MIT
+
+config ZMK_UI_REMOTE
+	bool "Run the display UI on the ESP32-S3 second core (AMP)"
+	depends on BOARD_COBANTAB1A
+	select MBOX
+	help
+	  Splits the tab1a firmware into two Zephyr images (a19): this
+	  PROCPU image keeps BLE/USB/keymap/settings and publishes state
+	  over the mbox UI bus, while the APPCPU image
+	  (cobantab1a/esp32s3/appcpu) runs LVGL, the panel, and touch.
+	  The PROCPU image loads the APPCPU image from the
+	  `image-0-appcpu` partition at boot — an APPCPU image must be
+	  flashed there (./flash.sh tab1a-amp) or boot aborts.
+
+if ZMK_UI_REMOTE
+
+config ZMK_UI_REMOTE_CLIENT
+	bool
+	default y if SOC_ESP32S3 && !SOC_ESP32S3_APPCPU
+
+config ZMK_UI_REMOTE_SERVER
+	bool
+	default y if SOC_ESP32S3_APPCPU
+
+config ZMK_UI_LINK_SHELL
+	bool "UI bus shell commands (client side)"
+	depends on SHELL && ZMK_UI_REMOTE_CLIENT
+	default y
+
+config ZMK_UI_CLIENT_AUTO_RESTART
+	bool "Restart the UI image when its heartbeat stops"
+	depends on ZMK_UI_REMOTE_CLIENT
+	default n
+	help
+	  Bench aid: the client re-loads and re-boots the APPCPU image
+	  after the server heartbeat has been silent for 15 s.
+
+config ZMK_TAB1A_PSRAM_PROBE
+	bool "Bench probe: PSRAM access from the UI core (P0.5)"
+	depends on ZMK_UI_REMOTE
+	default n
+	help
+	  a19 P0.5 experiment: the PROCPU links a 64 KB slice straight
+	  into PSRAM (.ext_ram.bss) and publishes it in shm0; the APPCPU
+	  image pattern-reads it through the shared S3 MMU with explicit
+	  esp_cache_msync and heartbeats markers back. Drives the stage-2
+	  go/no-go. Bench only — never ship it.
+
+config ZMK_UI_SERVER_FAULT_RELAY
+	bool "Report UI image faults to the host core"
+	depends on ZMK_UI_REMOTE_SERVER
+	default y
+
+config ZMK_TAB1A_CRUMB
+	bool "Bench instrument: crash breadcrumb for the UI core"
+	depends on ZMK_UI_REMOTE
+	select XTENSA_FATAL_BREADCRUMB
+	default n
+	help
+	  a19 bench aid: overrides the arch's weak triple-fault breadcrumb so a
+	  core that dies in the double-exception vector — before any C handler,
+	  so with no register frame and no dump — records EXCCAUSE/EPC1/DEPC and
+	  the faulting address into shm0, and adds a `crash` shell command on the
+	  host core to print them. Needed because the UI image's own console can
+	  be unwired hardware. Bench only — never ship it.
+
+endif # ZMK_UI_REMOTE

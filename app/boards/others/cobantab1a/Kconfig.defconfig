@@ -10,4 +10,38 @@ config BOARD
 config ZMK_KEYBOARD_NAME
     default "Coban Tab 1a"
 
+# The a19 UI split: the APPCPU image is the UI server by definition;
+# the PROCPU image is configured explicitly (CONFIG_ZMK_UI_REMOTE=y in
+# its conf fragment) because a plain product build must stay a single
+# image. See esp-port/appcpu-amp-findings.md.
+if SOC_ESP32S3_APPCPU
+
+config ZMK_UI_REMOTE
+	default y
+
+endif # SOC_ESP32S3_APPCPU
+
+# AMP memory split (a19): these Kconfig.amp sizes are the shared contract
+# between the two images — CONFIG_SOC_ENABLE_APPCPU is set in both, and
+# esp32s3/default.ld carves (IRAM+DRAM) out of the PROCPU DRAM region
+# while default_appcpu.ld builds the APPCPU segments from the same
+# numbers (one pool: IRAM .text starts at the pool base and DRAM data is
+# placed just above the IRAM end - bench-proven, patch 0014 makes PROCPU
+# honour it). The
+# PROCPU image (BLE + USB + ui_link server, PSRAM off) fits its capped
+# DRAM region with ~4.9K spare at these sizes; the APPCPU stage-1 UI
+# image uses 65448 of the 0x12000 pool. Raising either size requires
+# freeing PROCPU DRAM first (and stage 2 drops LVGL from the procpu
+# image anyway). Both bench images must be rebuilt together whenever
+# these change.
+if SOC_ENABLE_APPCPU
+
+config ESP_APPCPU_IRAM_SIZE
+    default 0x8000
+
+config ESP_APPCPU_DRAM_SIZE
+    default 0xA000
+
+endif # SOC_ENABLE_APPCPU
+
 endif # BOARD_COBANTAB1A

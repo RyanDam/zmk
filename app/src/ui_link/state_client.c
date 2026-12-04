@@ -1,0 +1,419 @@
+/*
+ * Copyright (c) 2026 The ZMK Contributors
+ * SPDX-License-Identifier: MIT
+ *
+ * UI state replication, PROCPU client (a19): listens to everything the
+ * UI image renders from and publishes it down the bus. Snapshots are
+ * re-published whenever the server (re)syncs; deltas ride the existing
+ * events. Screen code on the server reads the mirror through
+ * zmk/ui_state_remote.h wrappers, so it stays single-copy.
+ */
+
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/sys/byteorder.h>
+#include <string.h>
+#include <time.h>
+
+#include <zmk/keymap.h>
+#include <zmk/matrix.h>
+#include <zmk/pomodoro.h>
+#include <zmk/stats.h>
+#include <zmk/behavior_dynamic_macro.h>
+#include <zmk/events/position_state_changed.h>
+#include <zmk/battery.h>
+#include <zmk/usb.h>
+#include <zmk/display/display_config.h>
+#include <zmk/events/layer_state_changed.h>
+#include <zmk/events/position_state_changed.h>
+#include <zmk/events/keymap_changed.h>
+#include <zmk/events/pomo_state_changed.h>
+#include <zmk/events/stats_config_changed.h>
+#include <zmk/events/display_config_changed.h>
+
+#include "../display/tile_label.h"
+
+#include "protocol.h"
+#include "transport.h"
+#include "state.h"
+
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
+
+#if IS_ENABLED(CONFIG_ZMK_UI_REMOTE)
+
+#define KEYMAP_POS_COUNT ZMK_KEYMAP_LEN
+
+static void publish_keymap_layers(void) {
+    unsigned int n_layers = 0;
+
+    while (n_layers < UI_KEYMAP_MAX_LAYERS &&
+           zmk_keymap_layer_index_to_id((zmk_keymap_layer_index_t)n_layers) !=
+               ZMK_KEYMAP_LAYER_ID_INVAL) {
+        n_layers++;
+    }
+
+    for (uint8_t l = 0; l < n_layers; l++) {
+        zmk_keymap_layer_id_t id = zmk_keymap_layer_index_to_id((zmk_keymap_layer_index_t)l);
+
+        for (uint8_t first = 0; first < KEYMAP_POS_COUNT; first += UI_KEYMAP_TILE_CAP) {
+            uint8_t count = MIN((uint8_t)(KEYMAP_POS_COUNT - first), (uint8_t)UI_KEYMAP_TILE_CAP);
+            uint8_t
+                buf[offsetof(struct ui_d_keymap, tiles) + count * sizeof(struct ui_keymap_tile)];
+            struct ui_d_keymap *m = (struct ui_d_keymap *)buf;
+
+            m->layer = l;
+            m->origin = first;
+            m->first_pos = 0;
+            m->count = count;
+            m->ready = 0;
+
+            for (uint8_t i = 0; i < count; i++) {
+                struct ui_keymap_tile *t = &m->tiles[i];
+
+                memset(t, 0, sizeof(*t));
+                zmk_display_binding_label(first + i, id, t->label, sizeof(t->label));
+
+                const struct zmk_behavior_binding *b =
+                    zmk_keymap_get_layer_binding_at_idx(id, first + i);
+
+                t->color = (uint8_t)zmk_display_binding_color(b);
+                t->visible = b != NULL && t->label[0] != '\0';
+            }
+
+            ui_send(UI_T_D_KEYMAP, buf, sizeof(buf));
+        }
+    }
+
+    static const struct ui_d_keymap commit = {.layer = 0xFF, .ready = 1};
+
+    ui_send(UI_T_D_KEYMAP, &commit, sizeof(commit));
+}
+
+static void publish_macros(void) {
+    uint8_t count = 0;
+
+    while (count < UI_MACRO_MAX && zmk_dynamic_macro_get_name(count) != NULL) {
+        count++;
+    }
+
+    ui_send(UI_T_D_MACRO_COUNT, &count, sizeof(count));
+
+    for (uint8_t i = 0; i < count; i++) {
+        struct ui_d_macro_text t = {.macro = i};
+        const char *name = zmk_dynamic_macro_get_name(i);
+
+        if (name != NULL) {
+            snprintf(t.text, sizeof(t.text), "%s", name);
+        }
+        ui_send(UI_T_D_MACRO_TEXT, &t, sizeof(t));
+    }
+}
+
+static void publish_pomo(void) {
+    struct zmk_pomo_status st;
+
+    zmk_pomo_get_status(&st);
+
+    struct ui_d_pomo_snap s = {
+        .state = st.state,
+        .set_idx = st.set_idx,
+        .sets = st.sets,
+        .paused = st.paused ? 1 : 0,
+        .phase_total_s = st.phase_total_s,
+        .remaining_ms = zmk_pomo_remaining_ms(),
+    };
+
+    ui_send(UI_T_D_POMO_SNAP, &s, sizeof(s));
+
+    const struct zmk_pomo_config *cfg = zmk_pomo_config_get();
+    struct ui_d_pomo_cfg c = {.sets = cfg->sets,
+                              .work_s = cfg->work_s,
+                              .rest_s = cfg->rest_s,
+                              .noti_mode = cfg->noti_mode};
+
+    ui_send(UI_T_D_POMO_CFG, &c, sizeof(c));
+}
+
+static void publish_stats(void) {
+    struct ui_d_stats_snap s = {};
+
+    for (uint8_t id = 0; id < UI_STATS_MAX; id++) {
+        struct zmk_stats_reading r;
+
+        if (zmk_stats_get(id, &r) && r.valid) {
+            s.value[id] = r.value;
+            s.max_value[id] = r.max_value;
+            s.unit_id[id] = r.unit_id;
+            s.valid[id] = 1;
+        }
+    }
+    ui_send(UI_T_D_STATS_SNAP, &s, sizeof(s));
+
+    const struct zmk_stats_config *cfg = zmk_stats_config_get();
+    struct ui_d_stats_cfg c = {};
+
+    memcpy(c.metric_ids, cfg->metric_ids, MIN(sizeof(c.metric_ids), sizeof(cfg->metric_ids)));
+    ui_send(UI_T_D_STATS_CFG, &c, sizeof(c));
+}
+
+static void publish_time(void) {
+    struct ui_d_time_sync t;
+
+    t.epoch_s = (uint32_t)time(NULL);
+    t.uptime_ms = k_uptime_get();
+    ui_send(UI_T_D_TIME_SYNC, &t, sizeof(t));
+}
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
+static int display_cfg_snapshot(struct zmk_display_config *out) {
+    return zmk_display_config_get(out);
+}
+
+static void display_cfg_update(const struct zmk_display_config *cfg) {
+    /* persists settings + re-raises to our mirror listener */
+    zmk_display_config_set(cfg);
+}
+#else
+/* No display stack on this core (UI lives on the peer): keep the host's
+ * copy of the settings here so the mirror stays truthful and a Studio
+ * write on the UI core round-trips. Settings persistence for these keys
+ * belongs to whoever owns the display stack.
+ */
+static struct zmk_display_config cached_display_cfg = {
+    .brightness_pct = 80,
+    .dim_pct = 30,
+    .dim_timeout_ms = 60000,
+    .blank_timeout_ms = 300000,
+};
+
+static int display_cfg_snapshot(struct zmk_display_config *out) {
+    *out = cached_display_cfg;
+    return 0;
+}
+
+static void display_cfg_update(const struct zmk_display_config *cfg) {
+    cached_display_cfg = *cfg;
+
+    /* Feed the same event the native setter raises, so the mirror
+     * listener below republishes the new value down the bus.
+     */
+    struct zmk_display_config_changed ev = {.config = *cfg};
+
+    raise_zmk_display_config_changed(ev);
+}
+#endif /* CONFIG_ZMK_DISPLAY_SCREEN_MGR */
+
+static void publish_display_cfg(void) {
+    struct zmk_display_config d;
+
+    if (display_cfg_snapshot(&d) != 0) {
+        return;
+    }
+
+    struct ui_d_display_cfg m = {
+        .brightness_pct = d.brightness_pct,
+        .dim_pct = d.dim_pct,
+        .dim_timeout_ms = d.dim_timeout_ms,
+        .blank_timeout_ms = d.blank_timeout_ms,
+    };
+
+    ui_send(UI_T_D_DISPLAY_CFG, &m, sizeof(m));
+}
+
+static void publish_battery(void) {
+    struct ui_d_battery b = {.level = 0xFF, .charging = 0};
+    uint8_t level = zmk_battery_state_of_charge();
+
+    if (level <= 100U) {
+        b.level = level;
+    }
+    b.charging = zmk_usb_is_powered() ? 1 : 0;
+    ui_send(UI_T_D_BATTERY, &b, sizeof(b));
+}
+
+void zmk_ui_state_client_resync(void) {
+    publish_keymap_layers();
+    publish_macros();
+    publish_pomo();
+    publish_stats();
+    publish_display_cfg();
+    publish_battery();
+    publish_time();
+}
+
+/* ---------------------------------------------------------------------
+ * Event listeners
+ * ------------------------------------------------------------------- */
+
+static int position_listener(const zmk_event_t *eh) {
+    const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
+
+    if (ev != NULL) {
+        struct ui_d_position p = {
+            .position = ev->position,
+            .state = ev->state ? 1 : 0,
+        };
+
+        ui_send(UI_T_D_POSITION, &p, sizeof(p));
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_pos, position_listener);
+ZMK_SUBSCRIPTION(ui_link_pos, zmk_position_state_changed);
+
+static int layer_listener(const zmk_event_t *eh) {
+    const struct zmk_layer_state_changed *ev = as_zmk_layer_state_changed(eh);
+
+    if (ev != NULL) {
+        struct ui_d_layer l = {
+            .layer = (uint8_t)ev->layer,
+            .state = ev->state ? 1 : 0,
+        };
+
+        ui_send(UI_T_D_LAYER, &l, sizeof(l));
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_layer, layer_listener);
+ZMK_SUBSCRIPTION(ui_link_layer, zmk_layer_state_changed);
+
+static int keymap_listener(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    publish_keymap_layers();
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_keymap, keymap_listener);
+ZMK_SUBSCRIPTION(ui_link_keymap, zmk_keymap_changed);
+
+static int pomo_listener(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    publish_pomo();
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_pomo, pomo_listener);
+ZMK_SUBSCRIPTION(ui_link_pomo, zmk_pomo_state_changed);
+
+static int stats_cfg_listener(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    publish_stats();
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_statscfg, stats_cfg_listener);
+ZMK_SUBSCRIPTION(ui_link_statscfg, zmk_stats_config_changed);
+
+static int display_cfg_listener(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    publish_display_cfg();
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_dispcfg, display_cfg_listener);
+ZMK_SUBSCRIPTION(ui_link_dispcfg, zmk_display_config_changed);
+
+/* ---------------------------------------------------------------------
+ * Periodic refresh: countdown/clock/stats have no per-change events and
+ * 250 ms keeps the digits live on the server. One slot each, trivial.
+ * ------------------------------------------------------------------- */
+
+static void refresh_fn(struct k_work *work);
+
+K_WORK_DELAYABLE_DEFINE(ui_refresh_work, refresh_fn);
+
+static void refresh_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    publish_pomo();
+    publish_stats();
+    publish_battery();
+    k_work_reschedule(&ui_refresh_work, K_MSEC(250));
+}
+
+static int ui_state_client_init(void) {
+    k_work_reschedule(&ui_refresh_work, K_MSEC(250));
+    return 0;
+}
+
+SYS_INIT(ui_state_client_init, APPLICATION, 90);
+
+/* ---------------------------------------------------------------------
+ * UP direction: commands from the UI image, applied to the real
+ * subsystems exactly as if a hardware key or local UI action occurred.
+ * ------------------------------------------------------------------- */
+
+bool zmk_ui_state_client_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
+    switch (type) {
+    case UI_T_U_POSITION: {
+        if (len != sizeof(struct ui_u_position)) {
+            return true;
+        }
+        const struct ui_u_position *m = (const struct ui_u_position *)payload;
+        struct zmk_position_state_changed ev = {
+            .source = ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL,
+            .position = m->position,
+            .state = m->state != 0,
+            .timestamp = m->timestamp,
+        };
+
+        raise_zmk_position_state_changed(ev);
+        break;
+    }
+    case UI_T_U_LAYER_TO: {
+        if (len != 1) {
+            return true;
+        }
+        zmk_keymap_layer_index_t idx = payload[0];
+        zmk_keymap_layer_id_t id = zmk_keymap_layer_index_to_id(idx);
+
+        if (id != ZMK_KEYMAP_LAYER_ID_INVAL) {
+            zmk_keymap_layer_to(id, false);
+        }
+        break;
+    }
+    case UI_T_U_POMO_CMD: {
+        if (len != 1) {
+            return true;
+        }
+        switch (payload[0]) {
+        case UI_POMO_START:
+            zmk_pomo_start();
+            break;
+        case UI_POMO_PAUSE:
+            zmk_pomo_pause();
+            break;
+        case UI_POMO_RESUME:
+            zmk_pomo_resume();
+            break;
+        case UI_POMO_CANCEL:
+            zmk_pomo_cancel();
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    case UI_T_U_DISPLAY_CFG_SET: {
+        if (len != sizeof(struct ui_d_display_cfg)) {
+            return true;
+        }
+        const struct ui_d_display_cfg *m = (const struct ui_d_display_cfg *)payload;
+        struct zmk_display_config cfg = {
+            .brightness_pct = m->brightness_pct,
+            .dim_pct = m->dim_pct,
+            .dim_timeout_ms = m->dim_timeout_ms,
+            .blank_timeout_ms = m->blank_timeout_ms,
+        };
+
+        display_cfg_update(&cfg); /* persists + re-raises to the mirror */
+        break;
+    }
+    default:
+        return false;
+    }
+    return true;
+}
+
+#endif /* CONFIG_ZMK_UI_REMOTE */

@@ -1,0 +1,53 @@
+/*
+ * Copyright (c) 2026 The ZMK Contributors
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * Coban Tab 1a 16 MB flash table — the single source shared by BOTH images
+ * of the AMP pair (a19): the PROCPU image flashes and AMP-loads from the
+ * offsets the APPCPU image links against, so these nodes may never drift.
+ *
+ * Load-bearing arithmetic (same chain as the original slot1/assets note):
+ * slot1 ends exactly at image-0-appcpu (0x7e0000 + 3904K = 0xbb0000),
+ * image-0-appcpu ends exactly at assets (0xbb0000 + 2016K = 0xda8000),
+ * assets ends exactly at slot0_lpcore (0xda8000 + 2016K = 0xfa0000). Keep
+ * the anchors even when a05 re-slices this table for MCUboot/OTA.
+ *
+ * image-0-appcpu: the label `slot0_appcpu_partition` is the exact node
+ * the SoC loader resolves (zephyr/soc/espressif/esp32s3/esp32s3-mp.c);
+ * it reads the load header at partition offset 0x20 (emitted by
+ * default_appcpu.ld).
+ *
+ * image-0-appcpu must stay aligned to CONFIG_MMU_PAGE_SIZE (64K), and so
+ * must any re-slice that moves it. Its IROM/DROM segments are executed and
+ * read in place through the flash MMU, whose entries address whole 64K
+ * pages only, and the mapping helper truncates a misaligned flash address
+ * rather than rejecting it (mmu_hal_map_region's alignment assert is
+ * compiled out). A 32K-misaligned start — this node had 0xba8000 first —
+ * maps the APPCPU one page early: its IRAM/DRAM load succeeds and the entry
+ * address looks sane, then core 1 takes an illegal instruction on its first
+ * IROM fetch because every XIP read lands on the wrong flash page.
+ */
+
+&flash0 {
+	reg = <0x0 DT_SIZE_M(16)>;
+
+	partitions {
+		slot0_appcpu_partition: partition@bb0000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-0-appcpu";
+			reg = <0xbb0000 DT_SIZE_K(2016)>; /* ends at assets 0xda8000 */
+		};
+
+		assets_partition: partition@da8000 {
+			compatible = "zephyr,mapped-partition";
+			label = "assets";
+			reg = <0xda8000 DT_SIZE_K(2016)>; /* ends at slot0_lpcore */
+		};
+	};
+};
+
+&slot1_partition {
+	reg = <0x7e0000 DT_SIZE_K(3904)>; /* ends exactly at image-0-appcpu */
+};

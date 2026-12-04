@@ -1,0 +1,8 @@
+# Copyright (c) 2026 The ZMK Contributors
+# SPDX-License-Identifier: MIT
+
+# APPCPU (core 1) baseline: soc_appcpu.c brings up the core itself;
+# clock control drives the per-CPU timer. Keep this file at parity with
+# the upstream esp32s3_devkitc appcpu defconfig — the Kconfig.amp region
+# defaults are what the PROCPU loader validates.
+CONFIG_CLOCK_CONTROL=y

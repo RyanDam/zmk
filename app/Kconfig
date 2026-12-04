@@ -297,6 +297,7 @@ rsource "src/studio/Kconfig"
 
 menu "Display/LED Options"
 
+rsource "src/ui_link/Kconfig"
 rsource "src/display/Kconfig"
 
 # --- Tab 1a feature subsystems (workspace backlog a10/a11) ---

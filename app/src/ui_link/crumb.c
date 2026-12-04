@@ -1,0 +1,310 @@
+/*
+ * Copyright (c) 2026 The ZMK Contributors
+ * SPDX-License-Identifier: MIT
+ *
+ * AMP crash breadcrumb: read a core's death back from the core that has a
+ * console.
+ *
+ * The UI image on core 1 dies where no C code can see it. The fault relay in
+ * server.c (`k_sys_fatal_error_handler` → UI_T_U_FAULT) never runs for it, which
+ * is itself the finding: core 1 is not in a Zephyr fatal handler, it is parked in
+ * the double-exception vector's terminal spin — a first exception whose own
+ * handling faulted again, so no frame was saved and nothing was printed. Its
+ * console is uart0, and on tab-01 the GPIO43/44 leg carrying uart0 is dead both
+ * ways, so the crash is invisible: `ui status` just says `server: offline`.
+ *
+ * Two records can be left in shm0 (uncached internal SRAM, so plain volatile
+ * stores are coherent across cores without a cache flush), one per core:
+ *
+ *   - AMP_CRUMB_WHY_TRIPLE, written by crumb.S at the terminal spin;
+ *   - AMP_CRUMB_WHY_FATAL, written here from the arch's fatal path, which has a
+ *     full base save area and therefore the ordinary `printk`-style fields.
+ *
+ * Which one appears is the diagnosis: triple fault only means core 1 died before
+ * C ever ran (vector entry, window spill, or an address that cannot be fetched);
+ * a fatal record means a normal Zephyr fatal error, whose reason code already
+ * reaches the host core over the UI bus.
+ *
+ * Bench instrument: `CONFIG_ZMK_TAB1A_CRUMB` defaults to n, is enabled only by
+ * the bringup fragments, and costs one 64 B slot per core of shm0.
+ */
+
+#include <zephyr/devicetree.h>
+#include <zephyr/fatal.h>
+#include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+
+#include <xtensa_breadcrumb.h>
+
+#include <esp_attr.h>
+
+#include "crumb_shm.h"
+
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)
+
+#define CRUMB_NODE DT_NODELABEL(amp_crumb)
+
+BUILD_ASSERT(DT_NODE_HAS_STATUS(CRUMB_NODE, okay),
+             "CONFIG_ZMK_TAB1A_CRUMB needs the AMP fabric overlay (tab1a-amp.overlay): &amp_crumb "
+             "is missing");
+/* crumb.S cannot read devicetree, so the layout is a contract between them. */
+BUILD_ASSERT(DT_REG_ADDR(CRUMB_NODE) == (uintptr_t)AMP_CRUMB_BASE,
+             "AMP_CRUMB_BASE does not match &amp_crumb reg");
+BUILD_ASSERT(sizeof(struct amp_crumb) == AMP_CRUMB_SLOT_SIZE, "crumb slot size drift");
+BUILD_ASSERT(offsetof(struct amp_crumb, magic) == AMP_CRUMB_OFF_MAGIC &&
+                 offsetof(struct amp_crumb, seq) == AMP_CRUMB_OFF_SEQ &&
+                 offsetof(struct amp_crumb, cause) == AMP_CRUMB_OFF_CAUSE &&
+                 offsetof(struct amp_crumb, epc1) == AMP_CRUMB_OFF_EPC1 &&
+                 offsetof(struct amp_crumb, depc) == AMP_CRUMB_OFF_DEPC &&
+                 offsetof(struct amp_crumb, excvaddr) == AMP_CRUMB_OFF_EXCVADDR &&
+                 offsetof(struct amp_crumb, ps) == AMP_CRUMB_OFF_PS &&
+                 offsetof(struct amp_crumb, sar) == AMP_CRUMB_OFF_SAR &&
+                 offsetof(struct amp_crumb, sp) == AMP_CRUMB_OFF_SP &&
+                 offsetof(struct amp_crumb, windowstart) == AMP_CRUMB_OFF_WINDOWSTART &&
+                 offsetof(struct amp_crumb, windowbase) == AMP_CRUMB_OFF_WINDOWBASE &&
+                 offsetof(struct amp_crumb, a0) == AMP_CRUMB_OFF_A0 &&
+                 offsetof(struct amp_crumb, a2) == AMP_CRUMB_OFF_A2 &&
+                 offsetof(struct amp_crumb, a3) == AMP_CRUMB_OFF_A3 &&
+                 offsetof(struct amp_crumb, zsr_cpu) == AMP_CRUMB_OFF_ZSRCPU &&
+                 offsetof(struct amp_crumb, vecbase) == AMP_CRUMB_OFF_VECBASE &&
+                 offsetof(struct amp_crumb, reason) == AMP_CRUMB_OFF_REASON,
+             "crumb_shm.h offsets do not match struct amp_crumb");
+BUILD_ASSERT(DT_NODE_HAS_STATUS(DT_NODELABEL(amp_stage), okay) &&
+                 DT_REG_ADDR(DT_NODELABEL(amp_stage)) == (uintptr_t)AMP_STAGE_BASE &&
+                 sizeof(struct amp_stage) == DT_REG_SIZE(DT_NODELABEL(amp_stage)),
+             "AMP_STAGE_BASE does not match &amp_stage reg");
+
+#if IS_ENABLED(CONFIG_SOC_ESP32S3_APPCPU)
+#define MY_CRUMB (&((volatile struct amp_crumb *)AMP_CRUMB_BASE)[1])
+#else
+#define MY_CRUMB ((volatile struct amp_crumb *)AMP_CRUMB_BASE)
+#endif
+
+/*
+ * Strong override of the no-op the arch provides for
+ * CONFIG_XTENSA_FATAL_BREADCRUMB, called from the arch fatal path with the base
+ * save area of the first exception. Only the first record is kept — it is the one
+ * that explains the rest — later ones bump `seq`.
+ */
+static bool crumb_valid(uint32_t magic) {
+    return magic == AMP_CRUMB_WHY_TRIPLE || magic == AMP_CRUMB_WHY_FATAL ||
+           magic == AMP_CRUMB_WHY_RELAY;
+}
+
+/* `_cpu` and the vector table, straight from the core that is dying: they say
+ * whether it had its kernel context and vectors up at all.
+ */
+static void crumb_read_sr(uint32_t *zsr_cpu, uint32_t *vecbase) {
+    __asm__ __volatile__("rsr %0, misc1" : "=r"(*zsr_cpu));
+    __asm__ __volatile__("rsr %0, vecbase" : "=r"(*vecbase));
+}
+
+IRAM_ATTR void xtensa_fatal_breadcrumb(const _xtensa_irq_bsa_t *bsa, int cause) {
+    volatile struct amp_crumb *c = MY_CRUMB;
+    uint32_t zsr_cpu, vecbase;
+
+    if (crumb_valid(c->magic)) {
+        if (c->magic == AMP_CRUMB_WHY_FATAL) {
+            c->seq++;
+        }
+
+        return;
+    }
+
+    crumb_read_sr(&zsr_cpu, &vecbase);
+    c->cause = (uint32_t)cause;
+    c->epc1 = (uint32_t)bsa->pc;
+    c->depc = 0U; /* not a double exception: handling did not fault */
+    c->excvaddr = (uint32_t)bsa->excvaddr;
+    c->ps = (uint32_t)bsa->ps;
+    c->sar = (uint32_t)bsa->sar;
+    c->sp = (uint32_t)bsa->scratch; /* the arch's name for the saved SP */
+    c->a0 = (uint32_t)bsa->a0;
+    c->a2 = (uint32_t)bsa->a2;
+    c->a3 = (uint32_t)bsa->a3;
+    c->zsr_cpu = zsr_cpu;
+    c->vecbase = vecbase;
+    c->seq = 1U;
+    c->magic = AMP_CRUMB_WHY_FATAL;
+}
+
+/*
+ * The kernel's own verdict, stamped by the UI server's fault relay on the core
+ * that is dying. Called there rather than only printed there because that core's
+ * console is the thing that may be killing it: see crumb_shm.h.
+ */
+IRAM_ATTR void zmk_tab1a_crumb_reason(uint32_t reason) {
+    volatile struct amp_crumb *c = MY_CRUMB;
+
+    if (!crumb_valid(c->magic)) {
+        uint32_t zsr_cpu, vecbase;
+
+        crumb_read_sr(&zsr_cpu, &vecbase);
+        c->zsr_cpu = zsr_cpu;
+        c->vecbase = vecbase;
+        c->seq = 1U;
+        c->magic = AMP_CRUMB_WHY_RELAY;
+    }
+
+    c->reason = reason;
+}
+
+#if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_CLIENT)
+
+/* EXCCAUSE names as the core defines them (hal/espressif
+ * components/xtensa/include/xtensa/xtensa_core_bits.h); only the ones this core
+ * can report, and only the meaning that matters on a bench readout.
+ */
+#if IS_ENABLED(CONFIG_SHELL)
+
+/* Everything below is the reporting half of the instrument: `crash` is typed on
+ * the host core's console, which is the only image with one (the tab has a
+ * single internal USB PHY and the UI image must not fight core 0 for it). The
+ * writer above is compiled into both images.
+ */
+
+static const char *const cause_names[] = {
+    [0] = "ILLEGAL_INSTRUCTION",
+    [1] = "SYSCALL",
+    [2] = "INSTR_ERROR (instruction fetch failed)",
+    [3] = "LOAD_STORE_ERROR",
+    [4] = "LEVEL1_INTERRUPT",
+    [5] = "ALLOCA",
+    [6] = "DIVIDE_BY_ZERO",
+    [7] = "PC_ERROR (next PC illegal)",
+    [8] = "PRIVILEGED_INSTRUCTION",
+    [9] = "UNALIGNED",
+    [12] = "INSTR_DATA_ERROR",
+    [13] = "LOAD_STORE_DATA_ERROR",
+    [14] = "INSTR_ADDR_ERROR",
+    [15] = "LOAD_STORE_ADDR_ERROR",
+    [16] = "ITLB_MISS",
+    [17] = "ITLB_MULTIHIT",
+    [18] = "INSTR_RING",
+    [20] = "INSTR_PROHIBITED (fetch not allowed by cache attribute)",
+    [24] = "DTLB_MISS",
+    [25] = "DTLB_MULTIHIT",
+    [26] = "LOAD_STORE_RING",
+    [28] = "LOAD_PROHIBITED",
+    [29] = "STORE_PROHIBITED",
+};
+
+static const char *cause_name(uint32_t cause) {
+    if (cause < ARRAY_SIZE(cause_names) && cause_names[cause] != NULL) {
+        return cause_names[cause];
+    }
+
+    return "UNKNOWN";
+}
+
+static const char *reason_name(uint32_t reason) {
+    static const char *const names[] = {
+        [K_ERR_CPU_EXCEPTION] = "CPU_EXCEPTION",   [K_ERR_SPURIOUS_IRQ] = "SPURIOUS_IRQ",
+        [K_ERR_STACK_CHK_FAIL] = "STACK_CHK_FAIL", [K_ERR_KERNEL_OOPS] = "KERNEL_OOPS",
+        [K_ERR_KERNEL_PANIC] = "KERNEL_PANIC",
+    };
+
+    if (reason < ARRAY_SIZE(names) && names[reason] != NULL) {
+        return names[reason];
+    }
+
+    return "arch-specific";
+}
+
+static const char *why_name(uint32_t magic) {
+    switch (magic) {
+    case AMP_CRUMB_WHY_TRIPLE:
+        return "triple fault (double-exception spin)";
+    case AMP_CRUMB_WHY_FATAL:
+        return "fatal error (frame saved)";
+    case AMP_CRUMB_WHY_RELAY:
+        return "fatal hook reached, no frame saved";
+    default:
+        return "no crash recorded";
+    }
+}
+
+static void print_crumb(const struct shell *sh, const char *who,
+                        const volatile struct amp_crumb *c) {
+    if (!crumb_valid(c->magic)) {
+        shell_print(sh, "%s: no crash recorded", who);
+        return;
+    }
+
+    shell_print(sh, "%s: %s, seq %u", who, why_name(c->magic), c->seq);
+    if (c->reason != 0U || c->magic == AMP_CRUMB_WHY_RELAY) {
+        shell_print(sh, "  kernel said: %u %s", c->reason, reason_name(c->reason));
+    }
+    shell_print(sh, "  first fault: cause %u %s at epc1 0x%08x", c->cause, cause_name(c->cause),
+                c->epc1);
+    shell_print(sh, "  depc 0x%08x  excvaddr 0x%08x  ps 0x%08x", c->depc, c->excvaddr, c->ps);
+    shell_print(sh, "  windowstart 0x%08x  windowbase 0x%08x  sp 0x%08x  sar 0x%08x",
+                c->windowstart, c->windowbase, c->sp, c->sar);
+    shell_print(sh, "  a0 0x%08x  a2 0x%08x  a3 0x%08x", c->a0, c->a2, c->a3);
+    shell_print(sh, "  _cpu (misc1) 0x%08x  vecbase 0x%08x", c->zsr_cpu, c->vecbase);
+    shell_print(sh, "  symbolize: addr2line -f -i -e <appcpu zmk.elf> 0x%08x 0x%08x", c->epc1,
+                c->depc);
+}
+
+static const char *const stage_names[] = {
+    [AMP_STAGE_ENTRY] = "at the first instruction of its entry code",
+    [AMP_STAGE_VECBASE] = "vector table installed",
+    [AMP_STAGE_MASKED] = "interrupts masked",
+    [AMP_STAGE_BSS] = "BSS zeroed",
+    [AMP_STAGE_CPU] = "_cpu installed",
+    [AMP_STAGE_MATRIX] = "interrupt matrix cleared",
+    [AMP_STAGE_ZPREP] = "about to run z_prep_c",
+};
+
+static const char *const level_names[] = {
+    "EARLY", "PRE_KERNEL_1", "PRE_KERNEL_2", "POST_KERNEL", "APPLICATION", "SMP",
+};
+
+static void print_stage(const struct shell *sh) {
+    const volatile struct amp_stage *s = (const volatile struct amp_stage *)AMP_STAGE_BASE;
+    const char *name = "never reached its own entry code";
+
+    if (s->stage < ARRAY_SIZE(stage_names) && stage_names[s->stage] != NULL) {
+        name = stage_names[s->stage];
+    }
+
+    shell_print(sh, "core 1 boot stage %u (%s)", s->stage, name);
+    shell_print(sh, "  there: sp 0x%08x  ps 0x%08x  _cpu 0x%08x", s->sp, s->ps, s->zsr_cpu);
+
+    if (s->init_fn != 0U || s->init_level != 0U || s->current != 0U) {
+        const char *level =
+            s->init_level < ARRAY_SIZE(level_names) ? level_names[s->init_level] : "?";
+        char name[ARRAY_SIZE(s->init_name) * 4U + 1U];
+
+        for (size_t i = 0; i < ARRAY_SIZE(s->init_name); i++) {
+            for (size_t b = 0; b < 4U; b++) {
+                name[i * 4U + b] = (char)((s->init_name[i] >> (8U * b)) & 0xffU);
+            }
+        }
+        name[sizeof(name) - 1U] = '\0';
+
+        shell_print(sh, "  last init: fn 0x%08x in %s, dev \"%s\", current 0x%08x", s->init_fn,
+                    level, name, s->current);
+    }
+}
+
+static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
+    const volatile struct amp_crumb *crumbs = (const volatile struct amp_crumb *)AMP_CRUMB_BASE;
+
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    print_crumb(sh, "core 0", &crumbs[0]);
+    print_crumb(sh, "core 1 (UI)", &crumbs[1]);
+    print_stage(sh);
+
+    return 0;
+}
+
+SHELL_CMD_REGISTER(crash, NULL, "a19: crash breadcrumb of both cores", cmd_crash);
+
+#endif /* CONFIG_SHELL */
+
+#endif /* CONFIG_ZMK_UI_REMOTE_CLIENT */
+
+#endif /* CONFIG_ZMK_TAB1A_CRUMB */

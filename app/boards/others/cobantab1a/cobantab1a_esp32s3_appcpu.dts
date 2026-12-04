@@ -1,0 +1,38 @@
+/*
+ * Copyright (c) 2026 The ZMK Contributors
+ * SPDX-License-Identifier: MIT
+ */
+
+/dts-v1/;
+
+#include <espressif/esp32s3/esp32s3_appcpu.dtsi>
+#include <espressif/partitions_0x0_default_16M.dtsi>
+#include "cobantab1a-partitions.dtsi"
+
+/*
+ * Coban Tab 1a APPCPU (core 1) image view (a19). The PROCPU image boots
+ * this image from the `image-0-appcpu` partition shared table (esp32s3-mp.c);
+ * default_appcpu.ld emits the 0x20 MCUboot-pad + load header at the front
+ * of zephyr.bin — nothing external packages it.
+ *
+ * Minimal peripherals by design: mbox doorbell + TRNG. Memory map comes
+ * from esp32s3_appcpu.dtsi plus the Kconfig.amp IRAM/DRAM/IROM/DROM
+ * region sizes — board-pinned in Kconfig.defconfig, since the PROCPU
+ * linker carves the same window out of its own DRAM (esp_ptr_in_iram/dram
+ * checks in the loader must line up with it).
+ */
+
+/ {
+	model = "Coban Tab 1a APPCPU";
+	compatible = "coban,cobantab1a";
+
+	chosen {
+		zephyr,sram = &sram1;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_appcpu_partition;
+	};
+};
+
+&trng0 {
+	status = "okay";
+};

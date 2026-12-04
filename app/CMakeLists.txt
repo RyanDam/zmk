@@ -71,7 +71,14 @@ target_sources(app PRIVATE src/events/activity_state_changed.c)
 target_sources(app PRIVATE src/events/position_state_changed.c)
 target_sources(app PRIVATE src/events/keymap_changed.c)
 target_sources_ifdef(CONFIG_ZMK_DISPLAY_SCREEN_MGR app PRIVATE src/events/screen_changed.c)
-target_sources_ifdef(CONFIG_ZMK_DISPLAY_SCREEN_MGR app PRIVATE src/events/display_config_changed.c)
+if(CONFIG_ZMK_DISPLAY_SCREEN_MGR OR CONFIG_ZMK_UI_REMOTE)
+target_sources(app PRIVATE src/events/display_config_changed.c)
+endif()
+# Tile labeling: needed by the display and by the UI-bus client (which may
+# run on a core where CONFIG_ZMK_DISPLAY is off).
+if(CONFIG_ZMK_DISPLAY OR CONFIG_ZMK_UI_REMOTE)
+target_sources(app PRIVATE src/display/tile_label.c)
+endif()
 target_sources_ifdef(CONFIG_ZMK_DISPLAY_CLOCK_SCREEN app PRIVATE src/events/clock_config_changed.c)
 target_sources_ifdef(CONFIG_ZMK_DISPLAY app PRIVATE src/events/theme_changed.c)
 target_sources_ifdef(CONFIG_ZMK_DISPLAY_ANIM app PRIVATE src/events/anim_config_changed.c)
@@ -159,6 +166,7 @@ target_sources(app PRIVATE src/main.c)
 
 add_subdirectory(src/display/)
 add_subdirectory(src/tab1a/)
+add_subdirectory_ifdef(CONFIG_ZMK_UI_REMOTE src/ui_link)
 add_subdirectory_ifdef(CONFIG_SETTINGS src/settings/)
 
 if (CONFIG_ZMK_STUDIO_RPC)

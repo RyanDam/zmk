@@ -5,6 +5,7 @@
  */
 
 #include "cobantab1a_esp32s3_procpu.dts"
+#include "cobantab1a-partitions.dtsi"
 
 /*
  * ZMK variant of the Coban Tab 1a.
@@ -17,26 +18,12 @@
  * - PSRAM (8 MB octal) is enabled: the display stream and the LVGL heap live
  *   there.
  * - `assets` (2016 KiB @ 0xda8000, manifest + blobs from
- *   app/scripts/display-assets/pack_assets.py) is carved out of the unused
- *   MCUboot OTA slot. The arithmetic is load-bearing: slot1 must end exactly at
- *   0xda8000 (0x7e0000 + 5920K) and assets at 0xfa0000, or uploads would overlap
- *   slot1's tail or slot0_lpcore.
+ *   app/scripts/display-assets/pack_assets.py) and the AMP `image-0-appcpu`
+ *   slot are carved out of the unused MCUboot OTA slot — the table and its
+ *   load-bearing arithmetic live in cobantab1a-partitions.dtsi, shared with
+ *   the APPCPU board file.
  */
 
 &wifi {
     status = "disabled";
-};
-
-&slot1_partition {
-    reg = <0x7e0000 DT_SIZE_K(5920)>; /* ends exactly at assets 0xda8000 */
-};
-
-&flash0 {
-    partitions {
-        assets_partition: partition@da8000 {
-            compatible = "zephyr,mapped-partition";
-            label = "assets";
-            reg = <0xda8000 DT_SIZE_K(2016)>; /* ends at slot0_lpcore */
-        };
-    };
 };
