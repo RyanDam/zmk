@@ -1,0 +1,59 @@
+--- a/soc/espressif/esp32s3/soc_appcpu.c
++++ b/soc/espressif/esp32s3/soc_appcpu.c
+@@ -7,12 +7,14 @@
+ #include <soc.h>
+ #include <soc/rtc_cntl_reg.h>
+ #include <soc/interrupts.h>
++#include <soc/system_reg.h>
+ #include <soc/timer_group_reg.h>
+ #include <zephyr/drivers/interrupt_controller/intc_esp32.h>
+ #include <xtensa/config/core-isa.h>
+ #include <xtensa/corebits.h>
+ 
+ #include <zephyr/kernel_structs.h>
++#include <kernel_internal.h>
+ #include <string.h>
+ #include <zephyr/toolchain/gcc.h>
+ #include <zephyr/types.h>
+@@ -69,11 +71,40 @@
+ 	/* Initialize the architecture CPU pointer.  Some of the
+ 	 * initialization code wants a valid _current before
+ 	 * arch_kernel_init() is invoked.
++	 *
++	 * The core that starts here is the highest CPU id of its own image: an
++	 * AMP image is built with CONFIG_MP_MAX_NUM_CPUS=1, where &_kernel.cpus[1]
++	 * is past the end of _kernel, and the interrupt entry uses this pointer
++	 * for both its nesting counter and the interrupt stack below.
+ 	 */
+-	__asm__ __volatile__("wsr %0, " ZSR_CPU_STR "; rsync" : : "r"(&_kernel.cpus[1]));
++	_cpu_t *cpu = &_kernel.cpus[CONFIG_MP_MAX_NUM_CPUS - 1];
+ 
++	/* The interrupt entry runs the C handler on this stack, and z_init_cpu()
++	 * names it only at the end of z_cstart() -- after the EARLY and PRE_KERNEL
++	 * init hooks, where a driver enabling its IRQ is already able to take one.
++	 * Interrupts of this core are not restricted to what the interrupt matrix
++	 * routes (see the inter-core bits cleared below), so name the stack before
++	 * anything can be unmasked: without it the handler runs at address 0 and
++	 * the core double-faults inside its own entry code.
++	 */
++	cpu->nested = 0;
++	cpu->irq_stack = (K_KERNEL_STACK_BUFFER(z_interrupt_stacks[0]) +
++			  K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[0]));
++
++	__asm__ __volatile__("wsr %0, " ZSR_CPU_STR "; rsync" : : "r"(cpu));
++
+ 	core_intr_matrix_clear();
+ 
++	/* The inter-core interrupt lines are plain level bits in the SYSTEM block,
++	 * not interrupt matrix sources, so clearing the matrix above leaves them
++	 * latched: a ring from the other core -- or from whatever ran on this core
++	 * before it was reset, since the bit is not cleared by a core reset either
++	 * -- stays pending and is delivered the first moment this core unmasks,
++	 * with no handler connected yet. Clear the two aimed at this core.
++	 */
++	WRITE_PERI_REG(SYSTEM_CPU_INTR_FROM_CPU_2_REG, 0);
++	WRITE_PERI_REG(SYSTEM_CPU_INTR_FROM_CPU_3_REG, 0);
++
+ 	/* Start Zephyr */
+ 	z_prep_c();
+ 

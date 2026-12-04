@@ -1,0 +1,8 @@
+# Post-image probe for 0014-esp32s3-amp-user-dram-end-priority.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh). The original
+# spells the simple-boot branch `#ifdef`, so the `#elif` spelling below only
+# exists post-patch (`#if defined(CONFIG_SOC_ENABLE_APPCPU)` is not usable
+# as a probe: the APPCPU_SRAM_SIZE block already contains it).
+#elif defined(CONFIG_ESP_SIMPLE_BOOT)

@@ -1,0 +1,49 @@
+--- a/soc/espressif/esp32s3/esp32s3-mp.c
++++ b/soc/espressif/esp32s3/esp32s3-mp.c
+@@ -17,6 +17,7 @@
+ 
+ #include <esp_mcuboot_image.h>
+ #include <esp_memory_utils.h>
++#include <hal/cache_hal.h>
+ #include <hw_init.h>
+ 
+ #define TAG "amp"
+@@ -168,6 +169,18 @@
+ 	load_segment(fa_offset + image_header.dram_flash_offset, image_header.dram_size,
+ 		     image_header.dram_dest_addr);
+ 
++	/* These two segments were written through this core's data path, and the
++	 * core being released takes its instructions from exactly these addresses:
++	 * without a writeback and a drop of the lines here, its first fetch can be
++	 * answered from a line cached for whatever held these addresses before (a
++	 * previous image, whose lines survive a core reset), which the released
++	 * core sees as an illegal instruction.
++	 */
++	cache_hal_writeback_addr(image_header.iram_dest_addr, image_header.iram_size);
++	cache_hal_invalidate_addr(image_header.iram_dest_addr, image_header.iram_size);
++	cache_hal_writeback_addr(image_header.dram_dest_addr, image_header.dram_size);
++	cache_hal_invalidate_addr(image_header.dram_dest_addr, image_header.dram_size);
++
+ 	ESP_EARLY_LOGI(TAG, "IROM segment: paddr=%08xh, vaddr=%08xh, size=%05xh (%6d) map",
+ 		   (fa_offset + image_header.irom_flash_offset), image_header.irom_map_addr,
+ 		   image_header.irom_size, image_header.irom_size);
+--- a/soc/espressif/common/loader.c
++++ b/soc/espressif/common/loader.c
+@@ -312,6 +312,17 @@
+ 	cache_ll_invalidate_addr(CACHE_LL_LEVEL_ALL, CACHE_TYPE_ALL, CACHE_LL_ID_ALL,
+ 				 app_irom_vaddr_align, map->irom_size);
+ 	cache_hal_enable(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_ALL);
++#elif defined(CONFIG_SOC_SERIES_ESP32S3)
++	/* Same reason as above: these entries were just rewritten, and a line
++	 * cached for the aperture can predate the mapping (this boot's bootloader,
++	 * or an image that used the same apertures before), so the released core
++	 * can fetch instructions that were never in its image.
++	 */
++	cache_ll_invalidate_addr(CACHE_LL_LEVEL_ALL, CACHE_TYPE_ALL, CACHE_LL_ID_ALL,
++				 app_drom_vaddr_align, map->drom_size);
++	cache_ll_invalidate_addr(CACHE_LL_LEVEL_ALL, CACHE_TYPE_ALL, CACHE_LL_ID_ALL,
++				 app_irom_vaddr_align, map->irom_size);
++	cache_hal_enable(1, CACHE_TYPE_ALL);
+ #else
+ 	cache_hal_enable(1, CACHE_TYPE_ALL);
+ #endif /* CONFIG_SOC_SERIES_ESP32 */

@@ -1,0 +1,10 @@
+# Post-image probe for 0016-esp32s3-amp-appcpu-cache-writeback-invalidate.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh). Neither appears in
+# the pinned rev: `esp_appcpu_image_load()` copies the APPCPU segments and
+# releases the core with no cache maintenance at all, and loader.c has no
+# ESP32-S3 case in its "Enable Cache" chain (S3 falls through to the plain
+# `cache_hal_enable(1, CACHE_TYPE_ALL)`).
+cache_hal_writeback_addr(image_header.iram_dest_addr, image_header.iram_size);
+#elif defined(CONFIG_SOC_SERIES_ESP32S3)

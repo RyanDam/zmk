@@ -1,0 +1,9 @@
+# Post-image probe for 0017-esp32s3-amp-appcpu-ready-core.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh). None of them appears
+# in the pinned rev: the APPCPU entry names no interrupt stack, hardcodes the
+# `_cpu` record to `cpus[1]`, and leaves the SYSTEM inter-core level bits alone.
+_cpu_t *cpu = &_kernel.cpus[CONFIG_MP_MAX_NUM_CPUS - 1];
+cpu->irq_stack = (K_KERNEL_STACK_BUFFER(z_interrupt_stacks[0]) +
+	WRITE_PERI_REG(SYSTEM_CPU_INTR_FROM_CPU_3_REG, 0);

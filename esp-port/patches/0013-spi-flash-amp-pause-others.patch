@@ -1,0 +1,42 @@
+From: Coban Stationery firmware workspace
+Subject: [PATCH] spi_flash: pause the APPCPU around flash ops in AMP builds
+        without CONFIG_SMP
+
+Carried patch — ours (a19 AMP, see esp-port/appcpu-amp-findings.md).
+Delete when: an upstream hal_espressif solution covers AMP (CONFIG_SMP=n with
+a booted APPCPU) the way the CONFIG_SMP branch already covers SMP.
+
+Why: a flash operation suspends the MSPI bus, so no core may execute
+flash-mapped (XIP) or PSRAM-mapped code while it runs. Under CONFIG_SMP the
+existing branch calls soc_mp_pause_others() to park the peer core in IRAM.
+The a19 AMP topology runs the second Zephyr image on APPCPU with CONFIG_SMP=n
+— the weak no-op branch compiles out, and a PROCPU settings save would
+execute core-1's XIP code out from under it (crash). This makes the non-SMP
+branch call an APPCPU park/release handshake (strong implementation lives in
+the ZMK app: app/src/ui_link/flash_barrier.c, client side; the ISR on the
+UI core side parks in IRAM), only when SOC_ENABLE_APPCPU is set. Single-image
+builds (product tab1a, the pads) get the empty macros exactly as before.
+
+--- a/components/spi_flash/cache_utils.c
++++ b/components/spi_flash/cache_utils.c
+@@ -58,8 +58,20 @@
+ #define SPI_FLASH_PAUSE_OTHERS()    soc_mp_pause_others()
+ #define SPI_FLASH_RESUME_OTHERS()   soc_mp_resume_others()
+ #else
++#if defined(CONFIG_SOC_ENABLE_APPCPU) && !defined(CONFIG_SOC_ESP32S3_APPCPU)
++/* AMP (a19): CONFIG_SMP is off, but APPCPU runs a second image whose XIP
++ * code must be parked for the duration (strong definitions:
++ * app/src/ui_link/flash_barrier.c on the PROCPU image).
++ */
++void IRAM_ATTR esp_amp_pause_appcpu(void);
++void IRAM_ATTR esp_amp_resume_appcpu(void);
++
++#define SPI_FLASH_PAUSE_OTHERS()    esp_amp_pause_appcpu()
++#define SPI_FLASH_RESUME_OTHERS()   esp_amp_resume_appcpu()
++#else
+ #define SPI_FLASH_PAUSE_OTHERS()
+ #define SPI_FLASH_RESUME_OTHERS()
+ #endif
++#endif
+ 
+ static esp_os_spinlock_t s_intr_saved_state = ESP_OS_SPINLOCK_INIT;

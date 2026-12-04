@@ -1,0 +1,7 @@
+# Post-image probe for 0013-spi-flash-amp-pause-others.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh).
+esp_amp_pause_appcpu
+esp_amp_resume_appcpu
+defined(CONFIG_SOC_ENABLE_APPCPU) && !defined(CONFIG_SOC_ESP32S3_APPCPU)

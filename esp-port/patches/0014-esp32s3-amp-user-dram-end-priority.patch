@@ -1,0 +1,40 @@
+CARRIED PATCH - upstream latent bug, hit by this workspace's simple-boot AMP
+tab1a pair (a19). Provenance and why, for whoever reads this next.
+
+Bug: soc/espressif/esp32s3/memory.h picks the user DRAM ceiling with
+`#ifdef CONFIG_ESP_SIMPLE_BOOT` first and `#elif defined(CONFIG_SOC_ENABLE_APPCPU)`
+after, so a simple-boot + SOC_ENABLE_APPCPU procpu build uses the
+simple-boot shared-buffer end (0x3fce9704 on this DT) instead of the APPCPU
+contract value (ipmmem0 at 0x3fce5000). The linker then lets PROCPU regions
+end 0x4704 bytes past the start of the APPCPU SRAM pool (its IRAM load
+copy loop writes through 0x403c1000..., which aliases PROCPU .bss at
+0x3fcd1000+), silently corrupting both images' data - the bench symptom was
+a boot loop in esp_intr_noniram_disable's double-disable abort right after
+the APPCPU IRAM segment copy. Upstream CI only exercises MCUboot AMP, where
+the #elif branch wins, so the bug is latent there.
+
+Fix: give the APPCPU branch priority over the simple-boot branch, matching
+the block comment directly above it ("For AMP builds, capped at IPC shared
+memory start"). Both images then agree: PROCPU regions end at
+0x3fcd1000/0x403c0000, APPCPU pool is [0x3fcd1000, 0x3fce5000)
+(+ IRAM window), and the IPC nodes above 0x3fce5000 stay outside both
+linkers.
+
+Upstreaming candidate: zephyr/soc/espressif/esp32s3/memory.h.
+
+--- a/soc/espressif/esp32s3/memory.h
++++ b/soc/espressif/esp32s3/memory.h
+@@ -121,10 +121,10 @@
+ /* Upper boundary for user DRAM allocation.
+  * For AMP builds, capped at IPC shared memory start.
+  */
+-#ifdef CONFIG_ESP_SIMPLE_BOOT
+-#define USER_DRAM_END DRAM_SHARED_BUFFERS_END
+-#elif defined(CONFIG_SOC_ENABLE_APPCPU)
++#if defined(CONFIG_SOC_ENABLE_APPCPU)
+ #define USER_DRAM_END DRAM_USER_END
++#elif defined(CONFIG_ESP_SIMPLE_BOOT)
++#define USER_DRAM_END DRAM_SHARED_BUFFERS_END
+ #else
+ #define USER_DRAM_END BOOTLOADER_DRAM_LOADER_SEG_START
+ #endif

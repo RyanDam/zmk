@@ -1,0 +1,7 @@
+# Post-image probe for 0015-esp32s3-amp-appcpu-xip-alignment.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh). The abort message
+# is unique to the patched tree; the pinned rev has no alignment check on
+# this path at all, so the modulo expression cannot occur without the patch.
+APPcpu XIP segments are not %u byte aligned. Aborting

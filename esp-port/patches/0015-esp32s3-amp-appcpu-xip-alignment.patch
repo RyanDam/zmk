@@ -1,0 +1,59 @@
+CARRIED PATCH - upstream latent bug, hit by this workspace's AMP tab1a pair
+(a19). Provenance and why, for whoever reads this next.
+
+Bug: esp_appcpu_image_load() hands mmu_hal_map_region() the IROM/DROM
+physical addresses as `fa_offset + <seg>_flash_offset`. The flash MMU on
+ESP32-S3 addresses XIP code and rodata in whole CONFIG_MMU_PAGE_SIZE (64K)
+pages, and mmu_hal_map_region() only asserts that the physical address is
+page aligned - HAL_ASSERT is compiled out in a release build, so a
+misaligned address is silently truncated down to the page below by
+mmu_ll_format_paddr(). Nothing else in the path complains: the IRAM/DRAM
+segments are copied (not mapped) so they land correctly, the entry address
+is inside IRAM and validates, and the loader's own "IROM segment:
+paddr=..." log prints the pre-truncation value.
+
+Bench symptom: core 1 booted into its own vector table on an IllegalInstruction
+(exccause 0) whose depc was the image's __appcpu_start, then double-faulted
+and spun in _TripleFault, so PROCPU reported "amp: core 1 missed flash
+barrier" forever. Over JTAG the image's IRAM read back byte-identical to the
+.bin and the load header was fully correct, but MMU table entry 480 (the
+image's IROM aperture at 0x43e00000) pointed at flash page 0xbb0000 while the
+image's IROM sat at 0xbb8000 - the appcpu partition had been placed at
+0xba8000, 32K off the page boundary, so every XIP fetch core 1 made read the
+wrong flash page. The first such fetch is arch_bss_zero() in irom0_1_seg,
+which is exactly where it died.
+
+Fix here: reject the configuration instead of running it. Both images can
+only fail obscurely later, and a boot-time abort naming the alignment rule
+costs nothing on a path that runs once. The placement itself is fixed in
+app/boards/others/cobantab1a/cobantab1a-partitions.dtsi (image-0-appcpu now
+at 0xbb0000); esp-port/build_cobantab1a_appcpu.sh additionally checks the
+partition offset against CONFIG_MMU_PAGE_SIZE at build time.
+
+Upstream: worth reporting - any AMP image placed off the 64K boundary in the
+devicetree fails this way, and the same truncation applies to the core 0
+path in soc/espressif/common/loader.c.
+
+--- a/soc/espressif/esp32s3/esp32s3-mp.c
++++ b/soc/espressif/esp32s3/esp32s3-mp.c
+@@ -118,6 +118,20 @@ int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry
+ 		abort();
+ 	}
+ 
++	/* The flash MMU addresses XIP code and rodata in whole
++	 * CONFIG_MMU_PAGE_SIZE pages and mmu_hal_map_region() truncates a
++	 * misaligned physical address instead of rejecting it, so an image
++	 * placed off the page boundary would run with its IROM/DROM mapped
++	 * one page early: the IRAM/DRAM load and entry address stay sane and
++	 * the other core dies on its first XIP fetch.
++	 */
++	if (((fa_offset + image_header.irom_flash_offset) % CONFIG_MMU_PAGE_SIZE) != 0 ||
++	    ((fa_offset + image_header.drom_flash_offset) % CONFIG_MMU_PAGE_SIZE) != 0) {
++		ESP_EARLY_LOGE(TAG, "APPcpu XIP segments are not %u byte aligned. Aborting",
++			   CONFIG_MMU_PAGE_SIZE);
++		abort();
++	}
++
+ 	ESP_EARLY_LOGI(TAG, "IRAM segment: paddr=%08xh, vaddr=%08xh, size=%05xh (%6d) load",
+ 		   (fa_offset + image_header.iram_flash_offset), image_header.iram_dest_addr,
+ 		   image_header.iram_size, image_header.iram_size);
