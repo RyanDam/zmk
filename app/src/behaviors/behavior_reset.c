@@ -24,6 +24,10 @@
 
 #include <zephyr/sys/sys_io.h>
 
+#if IS_ENABLED(CONFIG_SHELL)
+#include <zephyr/shell/shell.h>
+#endif /* IS_ENABLED(CONFIG_SHELL) */
+
 #include <dt-bindings/zmk/reset.h>
 
 #endif /* IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32) */
@@ -60,7 +64,7 @@ struct behavior_reset_config {
 #define ESPBOOT_STAGE_2_TOKEN 0xe5b007c0
 #define ESPBOOT_WATCHED_TOKEN 0xe5b007c1
 
-static void esp_download_boot_check(void) {
+static int esp_download_boot_check(void) {
     uint32_t token = sys_read32(RTC_CNTL_STORE0_REG);
 
     if (token == ESPBOOT_STAGE_2_TOKEN) {
@@ -72,11 +76,16 @@ static void esp_download_boot_check(void) {
         sys_write32(0, RTC_CNTL_STORE0_REG);
         sys_write32(0, RTC_CNTL_OPTION1_REG);
     }
+
+    return 0;
 }
 
 SYS_INIT(esp_download_boot_check, PRE_KERNEL_1, 0);
 
-static void esp_wdt_stage_noop(void *unused) { ARG_UNUSED(unused); }
+static void esp_wdt_stage_noop(const struct device *dev, int channel_id) {
+    ARG_UNUSED(dev);
+    ARG_UNUSED(channel_id);
+}
 
 static void esp_download_reboot(void) {
     struct wdt_timeout_cfg cfg = {
@@ -85,7 +94,15 @@ static void esp_download_reboot(void) {
         .callback = esp_wdt_stage_noop,
         .flags = WDT_FLAG_RESET_SOC,
     };
-    const struct device *const wdt = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(wdt0));
+    /* `okay` status is not enough to have a device object: it exists only when
+     * the driver for this node's compatible is configured too, and referencing
+     * the node without it is a link error.
+     */
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(wdt0), okay) && IS_ENABLED(CONFIG_WDT_ESP32)
+    const struct device *const wdt = DEVICE_DT_GET(DT_NODELABEL(wdt0));
+#else
+    const struct device *const wdt = NULL;
+#endif
 
     LOG_INF("espboot: watchdog-resetting into download mode");
     if (device_is_ready(wdt) && wdt_install_timeout(wdt, &cfg) >= 0 && wdt_setup(wdt, 0) == 0) {
@@ -95,6 +112,22 @@ static void esp_download_reboot(void) {
     }
     sys_reboot(SYS_REBOOT_WARM); /* no watchdog: plain reboot (stage B still runs) */
 }
+
+#if IS_ENABLED(CONFIG_SHELL)
+/* The same entry a keymap's `&espboot` gives, for a shell session: once the
+ * app owns the USB pins there is no other way back to the ROM loader without
+ * touching the board.
+ */
+static int espboot_shell(const struct shell *shell, size_t argc, void **argv) {
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+    shell_print(shell, "espboot: entering download mode");
+    esp_download_reboot();
+    return 0; /* never reached */
+}
+
+SHELL_CMD_REGISTER(espboot, NULL, "Reboot into the ESP download loader (USB/UART)", espboot_shell);
+#endif /* IS_ENABLED(CONFIG_SHELL) */
 #endif /* IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32) */
 
 static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
