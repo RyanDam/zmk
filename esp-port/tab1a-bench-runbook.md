@@ -254,6 +254,96 @@ fallback: `esp-port/patches/0007-*`, then rebuild); enumerates but no RPC
 → endpoint didn't switch to USB (`zmk endpoint select usb` to isolate);
 CDC port appears then vanishes on suspend → §5 walk item 5.
 
+## USB-TTL bench dongles (P1 console + remote BOOT/EN)
+
+The section below leans on a USB-TTL dongle for remote BOOT/EN and the P1 UART0
+console. As of 2026-12-03 **neither dongle in the repo carries P1 data** — both
+drive EN/IO0 correctly, so mode-walking works, but the console is dark until the
+discriminator below runs. Flashing does not depend on this (native-USB loader,
+section below).
+
+| Dongle | Enumeration on the Mac | Verdict |
+|---|---|---|
+| CP2102 — "the clip" of the procedure below (first night wave2, 2026-11-26; re-measured 2026-12-02) | `/dev/cu.usbserial-*` | Control lines live; UART0 data pair silent in all four `probe` polarity combos (2026-12-02). **Suspect-dead since its first night**: enumerated once, failed a TX↔RX loopback at the dongle itself, missed the ROM banner with confirmed wiring, then dropped off the bus — `docs/wave2-implementation-report.md` §3.3. |
+| CH343 module (added 2026-12-03) | `1A86:55D3` "USB Single Serial" on WCH's CH343 driver package (the CH341SER one does not bind); node `/dev/cu.usbmodem<SER>` (`…5AA90338141`) — stable across replugs, unlike the tab's USJ node | Control lines live (resets + download-mode entry repeatedly observed via enumeration); data pair **silent in both directions** (measurements below). Loopback never run — pending discriminator. |
+
+Wiring (both dongles; data and strap lines are 3V3 — never wire P1's `+5VIN`,
+wave2 §3.3):
+
+| Tab 1a P1 | Dongle |
+|---|---|
+| `RXD2` (IO44, UART0 RX) | TX |
+| `TXD2` (IO43, UART0 TX) | RX |
+| GND | GND |
+| IO0 — BOOT-button pad, the one that does not beep through to GND | DTR |
+| EN — RST-button pad, the one that does not beep through to GND | RTS |
+
+Asserted = low. 115200 8N1, RX/TX named from the dongle's side (`tab1a-hardware-map.md:49`).
+
+**Measured 2026-12-03 (CH343, board running the OTG app):**
+
+- **EN (RTS) and IO0 (DTR) live.** An RTS pulse drops the app node `CB3A:CB1A`
+  and brings it back ~1.2 s later; holding DTR and pulsing EN raises
+  `303A:1001` (download mode). Download entry even latched at esptool-ish
+  ~150 ms edges — more permissive than the clip, which only latched with the
+  ≥200 ms sequence of the procedure below.
+- **Data pair dead both ways.** Board→host: zero bytes in every capture window
+  that demonstrably contains a chip reset (enumeration proves resets occurred;
+  the ROM's IO43 output runs regardless of firmware and eFuses). Host→board: a
+  blind `kernel reboot cold` did nothing — a valid probe (`CONFIG_KERNEL_SHELL=y`
+  in the tab1a builds; `tab1a-hardware-map.md:49` records that same command
+  rebooting the tab over P1 on 2026-11-28). esptool `--before no-reset` got
+  nothing even with the chip confirmed sitting in the UART0 ROM loader.
+- Ruled out: firmware console routing (uart0 is chosen console/shell/log;
+  `UART0_TX_GPIO43`/`UART0_RX_GPIO44` pinctrl; and ROM output precedes any
+  firmware) and the eFuse state (`USB_PHY_SEL` only arbitrates GPIO19/20 — the
+  loader appearing on USJ is that arbitration working).
+
+**The open-assert trap (WCH driver, macOS).** Every `open()` of the dongle port
+physically asserts DTR+RTS — the chip is held in reset with IO0 low; when the
+lines release, IO0's weak pull-up races EN and the chip lands in the app or the
+loader like a coin toss (both observed, same session, same wiring). Therefore:
+
+1. The chip's mode is unknown until read from enumeration: `CB3A:CB1A` = app,
+   `303A:1001` = loader, neither = held in reset.
+2. Never open the dongle port mid-USJ-flash: measured — a capture `open()`
+   yanked the chip out of download mode before esptool could claim the
+   `303A:1001` node.
+3. esptool's `default_reset` through either dongle is not a reliable entry
+   path on this board (the clip never latched; the CH343 coin-toss is not a
+   procedure). Ryan's ≥200 ms sequence below, or the Service-layer `&espboot`,
+   remain the ways in.
+
+Minimal bench instrument (pyserial; `esp-console.py` does its own DTR discipline
+and fights this hardware):
+
+```python
+ser = serial.Serial(DONGLE, 115200, timeout=0.2)
+ser.dtr = False; ser.rts = False              # undo the open-assert first
+ser.rts = True;  time.sleep(0.2); ser.rts = False   # EN pulse -> ROM banner window
+time.sleep(1.5); print(ser.read(4096))        # expect `ESP-ROM:esp32s3-…`; 0 bytes = data pair still dead
+```
+
+**Status + pending discriminator (run in order, before any console session).**
+Two for two: dongles fail with only the data pair dead while all four
+strap/ground signals pass. The board is exonerated up to P1
+(`tab1a-hardware-map.md:49` — meter continuity GPIO43→P1-TXD, pad drive proven,
+RX direction verified end-to-end on 2026-11-28). The never-measured segment:
+the two data jumpers and their crimps, P1-pin to dongle-pin — the same suspect
+the 2026-11-28 note named.
+
+1. **Dongle loopback** (the wave2 §3.3 rule — skipped when the CH343 arrived,
+   which is why today's result is still ambiguous): jumper TX↔RX on the dongle's
+   own header, send bytes, expect the echo. No echo → retire the dongle.
+2. **End-to-end continuity of both data jumpers, off-board** (dongle pin ↔ P1
+   pin, wiggling the crimps while measuring).
+3. Re-run the instrument above: `ESP-ROM:` within ~2 s of the EN pulse closes it.
+
+**Meanwhile:** flash via `303A:1001` per the section below (BOOT+RST or keymap
+`&espboot` entry — unaffected by the dead data pair); keep the CH343 plugged in
+for remote EN/IO0 only; never burn `USB_PHY_SEL` (b06 — its unburned state *is*
+the only working flash path while the console is dark).
+
 ## Flashing a tab1a whose app already owns the USB-C port
 
 The app's USB stack has to be gone before the ROM can answer — enter
@@ -280,13 +370,12 @@ never latched through this clip in dozens of tries):
    RTS" pulse was measured doing nothing through it, and without a clean
    BOOT-high reset the chip just waits in the loader forever.
 
-Open bench item: the clip's UART0 **data** pair is silent in all four
-`probe` polarity combos — no boot log/console yet; only EN (RTS) and
-IO0 (DTR) respond, so read state from USB enumeration (`303A:1001` loader
-vs `CB3A:CB1A` app). `esp-console.py boot` fights this procedure (its own
-DTR discipline and hold timing) — drive DTR/RTS directly instead. When the
-app is up, prefer `tools/wire-probe.mjs` (harness folder) over trusting
-"handler is dead".
+Data-pair status: superseded — see §USB-TTL bench dongles for the two-dongle
+tally and the pending discriminator tests; meanwhile read state from USB
+enumeration (`303A:1001` loader vs `CB3A:CB1A` app). `esp-console.py boot`
+fights this procedure (its own DTR discipline and hold timing) — drive DTR/RTS
+directly instead. When the app is up, prefer `tools/wire-probe.mjs` (harness
+folder) over trusting "handler is dead".
 
 ## Reboot into download mode from the keymap (Service layer)
 
