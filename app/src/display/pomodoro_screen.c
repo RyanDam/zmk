@@ -9,10 +9,10 @@
  * per block, width proportional to duration, the running block filling live.
  *
  * The engine (zmk/pomodoro.h) owns timing, the blank lock and notify; this page
- * renders zmk_pomo_get_status() at 1 Hz (skip-if-unchanged) and breathes on a
- * 100 ms page timer that stops with the page. Taps use the shared detector
- * (< 24 px) so swipes still navigate; the confirm dialog's re-open guard
- * swallows the press that dismissed it.
+ * renders zmk_ui_remote_pomo_get_status() at 1 Hz (skip-if-unchanged) and
+ * breathes on a 100 ms page timer that stops with the page. Taps use the shared
+ * detector (< 24 px) so swipes still navigate; the confirm dialog's re-open
+ * guard swallows the press that dismissed it.
  */
 
 #include <stdlib.h>
@@ -217,7 +217,7 @@ static void breath_apply(bool vis, uint32_t size) {
 static void pomo_anim_tick(void) {
     struct zmk_pomo_status s;
 
-    zmk_pomo_get_status(&s);
+    zmk_ui_remote_pomo_get_status(&s);
 
     if (s.state == ZMK_POMO_STATE_IDLE || s.state == ZMK_POMO_STATE_REST) {
         breath_apply(true, breath_size_at(k_uptime_get()));
@@ -230,7 +230,7 @@ static void pomo_anim_tick(void) {
 
 /* Config is locked while running, so this only happens while invisible. */
 static void segs_rebuild(void) {
-    const struct zmk_pomo_config *c = zmk_pomo_config_get();
+    const struct zmk_pomo_config *c = zmk_ui_remote_pomo_config_get();
 
     if (c->sets == ui.seg_cfg_sets && c->work_s == ui.seg_cfg_work &&
         c->rest_s == ui.seg_cfg_rest && ui.seg_count > 0) {
@@ -313,7 +313,7 @@ static void dialog_close(void) {
 
 static void dialog_primary_cb(lv_event_t *e) {
     ARG_UNUSED(e);
-    if (zmk_pomo_running()) {
+    if (zmk_ui_remote_pomo_running()) {
         zmk_ui_remote_send_pomo_cmd(UI_POMO_CANCEL);
     } else {
         zmk_ui_remote_send_pomo_cmd(UI_POMO_START);
@@ -365,7 +365,7 @@ static lv_obj_t *mk_dialog_button(lv_obj_t *parent, const char *text, bool prima
 
 /* Question / facts / primary label per engine state. */
 static void dialog_fill(struct zmk_pomo_status *s) {
-    const struct zmk_pomo_config *c = zmk_pomo_config_get();
+    const struct zmk_pomo_config *c = zmk_ui_remote_pomo_config_get();
     char q[32];
     char info[48];
 
@@ -375,7 +375,7 @@ static void dialog_fill(struct zmk_pomo_status *s) {
                  c->work_s / 60, c->work_s % 60, c->rest_s / 60, c->rest_s % 60);
         zmk_ui_set_text(ui.dlg_p_cache, sizeof(ui.dlg_p_cache), ui.dlg_primary_lbl, "Start");
     } else {
-        uint16_t secs = (uint16_t)((zmk_pomo_remaining_ms() + 999) / 1000);
+        uint16_t secs = (uint16_t)((zmk_ui_remote_pomo_remaining_ms() + 999) / 1000);
 
         if (s->paused) {
             snprintk(q, sizeof(q), "Cancel the session?");
@@ -402,7 +402,7 @@ static void dialog_show(void) {
         return; /* already open, or a dismissal's echo */
     }
 
-    zmk_pomo_get_status(&s);
+    zmk_ui_remote_pomo_get_status(&s);
 
     ui.dialog = lv_obj_create(ui.root);
     lv_obj_remove_style_all(ui.dialog);
@@ -492,12 +492,12 @@ static void pomo_update(void) {
     struct zmk_pomo_status s;
     char buf[48];
 
-    zmk_pomo_get_status(&s);
+    zmk_ui_remote_pomo_get_status(&s);
 
     show_phase(s.state);
 
     if (s.state != ZMK_POMO_STATE_IDLE) {
-        int64_t remaining = zmk_pomo_remaining_ms();
+        int64_t remaining = zmk_ui_remote_pomo_remaining_ms();
         uint16_t secs = (uint16_t)((remaining + 999) / 1000);
         int64_t elapsed = (s.paused ? s.pause_at_ms : k_uptime_get()) - s.phase_start_ms;
 

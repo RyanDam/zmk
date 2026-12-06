@@ -32,6 +32,7 @@
 #include <zmk/display/screens.h>
 #include <zmk/events/stats_config_changed.h>
 #include <zmk/stats.h>
+#include <zmk/ui_state_remote.h>
 
 #include "styles.h"
 #include "ui_helpers.h"
@@ -116,7 +117,7 @@ static void cells_clear(void) {
 static void layout_build(void) {
     cells_clear();
 
-    const struct zmk_stats_config *cfg = zmk_stats_config_get();
+    const struct zmk_stats_config *cfg = zmk_ui_remote_stats_config_get();
 
     lv_obj_t *title = zmk_ui_label(screen_root, ZMK_STYLE_TEXT_TITLE);
 
@@ -185,7 +186,7 @@ static void layout_build(void) {
 /* 1 Hz refresh (page-gated, skip-if-unchanged) */
 
 static void stats_update(void) {
-    const struct zmk_stats_config *cfg = zmk_stats_config_get();
+    const struct zmk_stats_config *cfg = zmk_ui_remote_stats_config_get();
 
     for (int i = 0; i < ZMK_STATS_SLOT_COUNT; i++) {
         struct cell *c = &cells[i];
@@ -197,7 +198,7 @@ static void stats_update(void) {
         zmk_ui_set_text(c->label_cache, sizeof(c->label_cache), c->label,
                         zmk_stats_label(cfg->metric_ids[i]));
 
-        if (!zmk_stats_get(cfg->metric_ids[i], &r)) {
+        if (!zmk_ui_remote_stats_get(cfg->metric_ids[i], &r)) {
             zmk_ui_set_text(c->value_cache, sizeof(c->value_cache), c->value, "--");
             zmk_ui_set_text(c->max_cache, sizeof(c->max_cache), c->max_label, "");
             if (c->pct_cache != 0) {
@@ -268,7 +269,7 @@ ZMK_UI_WORK_DEFINE(stats_tap_work, stats_tap_work_cb) {
 
     zmk_ui_touch_to_logical(&x, &y);
 
-    struct zmk_stats_config cfg = *zmk_stats_config_get();
+    struct zmk_stats_config cfg = *zmk_ui_remote_stats_config_get();
 
     for (int i = 0; i < ZMK_STATS_SLOT_COUNT; i++) {
         lv_area_t a;
@@ -281,15 +282,18 @@ ZMK_UI_WORK_DEFINE(stats_tap_work, stats_tap_work_cb) {
             cfg.metric_ids[i] = (cfg.metric_ids[i] % (ZMK_STATS_ID_COUNT - 1)) + 1; /* 1..16 */
             LOG_INF("stats slot %u -> metric %u (%s)", i, cfg.metric_ids[i],
                     zmk_stats_label(cfg.metric_ids[i]));
-            /* Persist + raise zmk_stats_config_changed; stats_cfg_work redraws. */
-            zmk_stats_config_set(&cfg);
+            /* Engine call on the host core (clamps + persists); the echoed
+             * config raises zmk_stats_config_changed here, stats_cfg_work
+             * redraws.
+             */
+            zmk_ui_remote_stats_config_set(&cfg);
             return;
         }
     }
 
     cfg.layout = (cfg.layout + 1) % ZMK_STATS_LAYOUT_COUNT;
     LOG_INF("stats layout -> %u", cfg.layout);
-    zmk_stats_config_set(&cfg);
+    zmk_ui_remote_stats_config_set(&cfg);
 }
 
 /* Config from this screen's taps, the Studio RPC or a settings load: rebuild if

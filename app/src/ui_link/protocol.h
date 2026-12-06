@@ -15,7 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define UI_BUS_VERSION 3U /* frame length is 16-bit since v3 (see UI_FRAME_HDR) */
+#define UI_BUS_VERSION 4U /* v4: ui_d_stats_cfg carries layout; clock cfg both ways */
 
 /* Frame type 0 is reserved: an all-zero (never written) frame must be
  * rejected, not dispatched as a message. */
@@ -61,6 +61,7 @@ enum ui_msg_type {
     UI_T_D_DISPLAY_CFG = 0x1B,    /* struct ui_d_display_cfg */
     UI_T_D_ASSETS_CHANGED = 0x1C, /* {u8 generation} */
     UI_T_D_BATTERY = 0x1D,        /* struct ui_d_battery */
+    UI_T_D_CLOCK_CFG = 0x1E,      /* struct ui_d_clock_cfg */
 
     /* U: server -> client (commands, relays) */
     UI_T_U_READY = 0x40,           /* {u32 bus_ver} */
@@ -71,6 +72,8 @@ enum ui_msg_type {
     UI_T_U_LOG = 0x45,             /* {char level, char text[]} */
     UI_T_U_FAULT = 0x46,           /* struct ui_u_fault */
     UI_T_U_SCREEN_CHANGED = 0x47,  /* struct ui_u_screen_changed */
+    UI_T_U_STATS_CFG_SET = 0x48,   /* struct ui_d_stats_cfg (persist this) */
+    UI_T_U_CLOCK_CFG_SET = 0x49,   /* struct ui_d_clock_cfg (persist this) */
 };
 
 struct ui_d_ready {
@@ -150,13 +153,13 @@ struct ui_d_pomo_cfg {
     uint16_t rest_s;
 } __packed;
 
-#define UI_STATS_MAX 16U /* count of enum zmk_stats_id, with headroom */
+#define UI_STATS_MAX 17U /* count of enum zmk_stats_id (NONE..GPU_POWER) */
 
 struct ui_d_stats_snap {
     uint16_t value[UI_STATS_MAX];
     uint16_t max_value[UI_STATS_MAX];
     uint8_t unit_id[UI_STATS_MAX];
-    uint8_t valid[UI_STATS_MAX];
+    uint8_t valid[UI_STATS_MAX]; /* bit0 = ever updated, bit1 = stale */
 } __packed;
 
 struct ui_d_battery {
@@ -167,7 +170,22 @@ struct ui_d_battery {
 #define UI_STATS_SLOTS 8U
 
 struct ui_d_stats_cfg {
+    uint8_t layout;                     /* enum zmk_stats_layout */
     uint8_t metric_ids[UI_STATS_SLOTS]; /* enum zmk_stats_id per slot */
+} __packed;
+
+/*
+ * Clock page config: field-for-field mirror of
+ * struct zmk_display_clock_config (all uint8_t, stable ids).
+ */
+struct ui_d_clock_cfg {
+    uint8_t layout;
+    uint8_t clock_style;
+    uint8_t calendar_style;
+    uint8_t hour_format;
+    uint8_t hour_indicator;
+    uint8_t date_format;
+    uint8_t date_visibility;
 } __packed;
 
 struct ui_d_time_sync {

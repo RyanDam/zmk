@@ -35,6 +35,7 @@
 #include <zmk/display/status_screen.h>
 #include <zmk/display/time_src.h>
 #include <zmk/events/clock_config_changed.h>
+#include <zmk/ui_state_remote.h>
 
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_DESIGN_SYSTEM)
 #include "calendar_widget.h"
@@ -327,7 +328,8 @@ static void clock_settings_save(void) {
 /* The former bench tap-to-cycle-layout affordance was removed: a tap on this
  * page rebuilt it wholesale (~250 ms background-GIF reopen) and persisted a
  * layout change — a hitch and a surprise. Layout changes go through the
- * Studio RPC seam (zmk_display_clock_config_set). */
+ * Studio RPC seam (zmk_display_clock_config_set). On the UI core, where no
+ * Studio exists, tap owns this seam again (see the manager block). */
 
 int zmk_display_clock_config_get(struct zmk_display_clock_config *out) {
     if (out == NULL) {
@@ -455,8 +457,46 @@ SETTINGS_STATIC_HANDLER_DEFINE(display_clock, CLOCK_SETTINGS_SUBTREE, NULL,
 #endif /* CONFIG_SETTINGS */
 
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
-/* Standalone keeps tap-to-cycle-theme; with the manager, tap drives config. */
-#else
+#if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_SERVER)
+/* Studio (the seam owner on a full image) does not exist on the UI core,
+ * so the tap reclaims this seam here: tap the page to cycle the layout.
+ * The local apply is immediate; the bus carries the change to the core
+ * that owns settings, and its sanitized echo just confirms.
+ */
+ZMK_UI_WORK_DEFINE(clock_layout_work, clock_layout_work_cb) {
+    struct zmk_display_clock_config next;
+    struct ui_d_clock_cfg wire;
+
+    if (clock_root == NULL) {
+        return; /* phantom power-on touch, before the page is built */
+    }
+
+    next = cfg;
+    next.layout = (next.layout + 1) % ZMK_DISPLAY_CLOCK_LAYOUT_COUNT;
+    LOG_INF("clock layout -> %u", next.layout);
+    zmk_display_clock_config_set(&next);
+
+    wire = (struct ui_d_clock_cfg){
+        .layout = next.layout,
+        .clock_style = next.clock_style,
+        .calendar_style = next.calendar_style,
+        .hour_format = next.hour_format,
+        .hour_indicator = next.hour_indicator,
+        .date_format = next.date_format,
+        .date_visibility = next.date_visibility,
+    };
+    zmk_ui_remote_send_clock_cfg_set(&wire);
+}
+
+ZMK_UI_TAP_STATE(clock_tap) = {.page_name = "clock", .work = &clock_layout_work};
+
+static void clock_touch_cb(struct input_event *evt, void *user_data) {
+    ARG_UNUSED(user_data);
+    zmk_ui_tap_input(&clock_tap, evt);
+}
+INPUT_CALLBACK_DEFINE(NULL, clock_touch_cb, NULL);
+#endif /* CONFIG_ZMK_UI_REMOTE_SERVER */
+#else  /* standalone status screen (no screen manager): tap cycles the theme */
 static void clock_theme_cycle_work_cb(struct k_work *work) {
     ARG_UNUSED(work);
 

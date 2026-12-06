@@ -19,6 +19,9 @@
 #include <zmk/ui_state_remote.h>
 #include <zmk/keymap.h>
 #include <zmk/matrix.h> /* ZMK_KEYMAP_LEN: the mirror's geometry */
+#include <zmk/display/display_config.h>
+#include <zmk/display/clock_screen.h>
+#include <zmk/display/time_src.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
 
@@ -52,6 +55,8 @@ static struct ui_keymap_state keymap_next; /* chunks land here until commit */
 static struct {
     struct ui_d_pomo_snap snap;
     struct ui_d_pomo_cfg cfg;
+    int64_t snap_at;                  /* k_uptime_get() when snap landed: decays remaining_ms */
+    struct zmk_pomo_config cfg_local; /* cfg re-typed for the screen's API */
 } pomo;
 
 static struct {
@@ -63,6 +68,11 @@ static struct {
     struct ui_d_display_cfg cfg;
     bool valid;
 } display;
+
+static struct {
+    struct ui_d_clock_cfg cfg;
+    bool valid;
+} clock_cfg;
 
 static struct {
     uint8_t count;
@@ -79,6 +89,12 @@ static struct {
     uint8_t layer;
     uint8_t state;
 } last_layer;
+
+/* Per-layer-index active bits, reconstructed from D_LAYER events. ZMK
+ * keeps layer 0 active by default; a resync (publish_layers) confirms the
+ * full set shortly after either core starts.
+ */
+static uint16_t layer_mask = BIT(0);
 
 static struct {
     int64_t epoch_offset_ms; /* epoch_ms - uptime_ms at sync */
@@ -125,6 +141,14 @@ uint8_t zmk_ui_remote_display_brightness_pct(void) {
     return display.valid ? display.cfg.brightness_pct : 0;
 }
 
+bool zmk_ui_remote_clock_cfg(struct ui_d_clock_cfg *out) {
+    if (!clock_cfg.valid) {
+        return false;
+    }
+    *out = clock_cfg.cfg;
+    return true;
+}
+
 const char *zmk_ui_remote_macro_text(uint8_t ordinal) {
     return ordinal < macros.count ? macros.text[ordinal] : NULL;
 }
@@ -157,11 +181,104 @@ int64_t zmk_ui_remote_epoch_ms(void) {
     return clock.epoch_offset_ms + k_uptime_get();
 }
 
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_CLOCK_SCREEN)
+/* The clock page asks time_src for epoch seconds; hand it the bus-synced
+ * wall clock instead of this core's simulated seed.
+ */
+static int64_t bus_time_fn(bool *synced_out) {
+    int64_t ms = zmk_ui_remote_epoch_ms();
+
+    if (ms < 0) {
+        *synced_out = false;
+        return -1;
+    }
+
+    *synced_out = true;
+
+    return ms / 1000;
+}
+#endif
+
 uint8_t zmk_ui_remote_battery_level(void) { return battery_level; }
 
 bool zmk_ui_remote_battery_charging(void) { return battery_charging != 0; }
 
 uint8_t zmk_ui_remote_assets_generation(void) { return assets_generation; }
+
+uint8_t zmk_ui_remote_highest_layer_active(void) {
+    for (uint8_t i = 15; i > 0; i--) {
+        if (layer_mask & BIT(i)) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+void zmk_ui_remote_pomo_get_status(struct zmk_pomo_status *out) {
+    const struct ui_d_pomo_snap *m = &pomo.snap;
+    struct zmk_pomo_status s = {
+        .state = m->state,
+        .paused = m->paused != 0,
+        .set_idx = m->set_idx,
+        .sets = m->sets,
+        .phase_total_s = m->phase_total_s,
+    };
+
+    if (m->state != ZMK_POMO_STATE_IDLE) {
+        /* remaining_ms froze at publish; re-expand it into uptime terms so
+         * a live countdown and a segment bar agree. Elapsed is exact while
+         * paused (deadline frozen), up to one publish period behind live.
+         */
+        int64_t elapsed = (int64_t)m->phase_total_s * 1000 - m->remaining_ms;
+
+        if (s.paused) {
+            s.pause_at_ms = elapsed;
+        } else {
+            s.phase_start_ms = k_uptime_get() - elapsed;
+        }
+    }
+
+    *out = s;
+}
+
+bool zmk_ui_remote_pomo_running(void) { return pomo.snap.state != ZMK_POMO_STATE_IDLE; }
+
+int64_t zmk_ui_remote_pomo_remaining_ms(void) {
+    const struct ui_d_pomo_snap *m = &pomo.snap;
+
+    if (m->state == ZMK_POMO_STATE_IDLE) {
+        return 0;
+    }
+    if (m->paused) {
+        return m->remaining_ms;
+    }
+
+    return m->remaining_ms - (k_uptime_get() - pomo.snap_at);
+}
+
+const struct zmk_pomo_config *zmk_ui_remote_pomo_config_get(void) { return &pomo.cfg_local; }
+
+/* Engine-fed: RX stores the host config through the engine's own setter,
+ * so this core's config copy always matches the host's (clamped) truth.
+ */
+const struct zmk_stats_config *zmk_ui_remote_stats_config_get(void) {
+    return zmk_stats_config_get();
+}
+
+bool zmk_ui_remote_stats_get(uint8_t id, struct zmk_stats_reading *out) {
+    if (id >= UI_STATS_MAX) {
+        return false;
+    }
+
+    out->value = stats.snap.value[id];
+    out->max_value = stats.snap.max_value[id];
+    out->unit_id = stats.snap.unit_id[id];
+    out->valid = (stats.snap.valid[id] & BIT(0)) != 0;
+    out->stale = (stats.snap.valid[id] & BIT(1)) != 0;
+
+    /* Known ids answer even when never fed: matches the local engine. */
+    return true;
+}
 
 /* ------------------------------------------------------------------ */
 /* RX dispatch                                                        */
@@ -201,6 +318,14 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
 
         last_layer.layer = m->layer;
         last_layer.state = m->state;
+
+        if (m->layer < 16) {
+            if (m->state != 0) {
+                layer_mask |= BIT(m->layer);
+            } else {
+                layer_mask &= (uint16_t)~BIT(m->layer);
+            }
+        }
 
         struct zmk_layer_state_changed lev = {
             .layer = (zmk_keymap_layer_index_t)m->layer,
@@ -248,32 +373,112 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         }
         break;
     }
-    case UI_T_D_POMO_SNAP:
-        if (len == sizeof(struct ui_d_pomo_snap)) {
-            memcpy(&pomo.snap, payload, len);
+    case UI_T_D_POMO_SNAP: {
+        if (len != sizeof(struct ui_d_pomo_snap)) {
+            return true;
         }
+        /* Store only: the page renders from the wrappers at 1 Hz, and the
+         * 250 ms republish keeps the countdown live. No event raise: a
+         * mirrored phase swap must not trigger this core's engine-side
+         * listeners, and the screen needs no wake-up.
+         */
+        pomo.snap_at = k_uptime_get();
+        pomo.snap = *(const struct ui_d_pomo_snap *)payload;
         break;
-    case UI_T_D_POMO_CFG:
-        if (len == sizeof(struct ui_d_pomo_cfg)) {
-            memcpy(&pomo.cfg, payload, len);
+    }
+    case UI_T_D_POMO_CFG: {
+        if (len != sizeof(struct ui_d_pomo_cfg)) {
+            return true;
         }
+        const struct ui_d_pomo_cfg *m = (const struct ui_d_pomo_cfg *)payload;
+
+        pomo.cfg = *m;
+        pomo.cfg_local = (struct zmk_pomo_config){
+            .sets = m->sets,
+            .work_s = m->work_s,
+            .rest_s = m->rest_s,
+            .noti_mode = m->noti_mode,
+        };
         break;
+    }
     case UI_T_D_STATS_SNAP:
         if (len == sizeof(struct ui_d_stats_snap)) {
             memcpy(&stats.snap, payload, len);
         }
         break;
-    case UI_T_D_STATS_CFG:
-        if (len == sizeof(struct ui_d_stats_cfg)) {
-            memcpy(&stats.cfg, payload, len);
+    case UI_T_D_STATS_CFG: {
+        if (len != sizeof(struct ui_d_stats_cfg)) {
+            return true;
         }
+        const struct ui_d_stats_cfg *m = (const struct ui_d_stats_cfg *)payload;
+
+        stats.cfg = *m;
+
+#if IS_ENABLED(CONFIG_ZMK_STATS)
+        /* Feed this core's stats CONFIG through its own setter: it no-ops
+         * while unchanged, raises the change event the screen redraws on,
+         * and its settings save compiles out here (persistence is the
+         * host's). Values keep their own snapshot path, never the engine.
+         */
+        struct zmk_stats_config cfg = {.layout = m->layout};
+
+        memcpy(cfg.metric_ids, m->metric_ids, MIN(sizeof(cfg.metric_ids), sizeof(m->metric_ids)));
+        zmk_stats_config_set(&cfg);
+#endif
         break;
-    case UI_T_D_DISPLAY_CFG:
-        if (len == sizeof(struct ui_d_display_cfg)) {
-            memcpy(&display.cfg, payload, len);
-            display.valid = true;
+    }
+    case UI_T_D_DISPLAY_CFG: {
+        if (len != sizeof(struct ui_d_display_cfg)) {
+            return true;
         }
+        const struct ui_d_display_cfg *m = (const struct ui_d_display_cfg *)payload;
+
+        display.cfg = *m;
+        display.valid = true;
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
+        struct zmk_display_config cfg = {
+            .brightness_pct = m->brightness_pct,
+            .dim_pct = m->dim_pct,
+            .dim_timeout_ms = m->dim_timeout_ms,
+            .blank_timeout_ms = m->blank_timeout_ms,
+        };
+
+        /* The panel's real owner on this core: clamps, applies backlight
+         * and idle timers, no-ops while unchanged.
+         */
+        zmk_display_config_set(&cfg);
+#endif
         break;
+    }
+    case UI_T_D_CLOCK_CFG: {
+        if (len != sizeof(struct ui_d_clock_cfg)) {
+            return true;
+        }
+        const struct ui_d_clock_cfg *m = (const struct ui_d_clock_cfg *)payload;
+
+        clock_cfg.cfg = *m;
+        clock_cfg.valid = true;
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_CLOCK_SCREEN)
+        /* Apply through the page's own setter: it sanitates nothing the
+         * host did not clamp, rebuilds on real change only (memcmp guard)
+         * and its settings save compiles out here.
+         */
+        struct zmk_display_clock_config cfg = {
+            .layout = m->layout,
+            .clock_style = m->clock_style,
+            .calendar_style = m->calendar_style,
+            .hour_format = m->hour_format,
+            .hour_indicator = m->hour_indicator,
+            .date_format = m->date_format,
+            .date_visibility = m->date_visibility,
+        };
+
+        zmk_display_clock_config_set(&cfg);
+#endif
+        break;
+    }
     case UI_T_D_TIME_SYNC: {
         if (len != sizeof(struct ui_d_time_sync)) {
             return true;
@@ -283,6 +488,15 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         clock.epoch_offset_ms = (int64_t)m->epoch_s * 1000 - m->uptime_ms;
         clock.uptime_ms = m->uptime_ms;
         clock.valid = true;
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_CLOCK_SCREEN)
+        static bool time_armed;
+
+        if (!time_armed) {
+            zmk_time_source_set(bus_time_fn);
+            time_armed = true;
+        }
+#endif
         break;
     }
     case UI_T_D_BATTERY:
@@ -337,6 +551,17 @@ void zmk_ui_remote_send_pomo_cmd(uint8_t op) {
 
 void zmk_ui_remote_send_display_cfg_set(const struct ui_d_display_cfg *cfg) {
     ui_send(UI_T_U_DISPLAY_CFG_SET, cfg, sizeof(*cfg));
+}
+
+void zmk_ui_remote_stats_config_set(const struct zmk_stats_config *cfg) {
+    struct ui_d_stats_cfg m = {.layout = cfg->layout};
+
+    memcpy(m.metric_ids, cfg->metric_ids, MIN(sizeof(m.metric_ids), sizeof(cfg->metric_ids)));
+    ui_send(UI_T_U_STATS_CFG_SET, &m, sizeof(m));
+}
+
+void zmk_ui_remote_send_clock_cfg_set(const struct ui_d_clock_cfg *cfg) {
+    ui_send(UI_T_U_CLOCK_CFG_SET, cfg, sizeof(*cfg));
 }
 
 #endif /* CONFIG_ZMK_UI_REMOTE */

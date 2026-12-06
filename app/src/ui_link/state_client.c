@@ -24,6 +24,7 @@
 #include <zmk/battery.h>
 #include <zmk/usb.h>
 #include <zmk/display/display_config.h>
+#include <zmk/display/clock_screen.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/keymap_changed.h>
@@ -38,6 +39,9 @@
 #include "state.h"
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
+
+/* Uses this module's LOG: must come after the declaration above. */
+#include <zmk/settings_blob.h>
 
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE)
 
@@ -88,6 +92,27 @@ static void publish_keymap_layers(void) {
     ui_send(UI_T_D_KEYMAP, &commit, sizeof(commit));
 }
 
+/* Full layer state, so the server's mirror mask can be built (or rebuilt
+ * after either core restarted), not just tracked by per-change events.
+ * Same message the event listener sends, walked once.
+ */
+static void publish_layers(void) {
+    for (zmk_keymap_layer_index_t i = 0; i < UI_KEYMAP_MAX_LAYERS; i++) {
+        zmk_keymap_layer_id_t id = zmk_keymap_layer_index_to_id(i);
+
+        if (id == ZMK_KEYMAP_LAYER_ID_INVAL) {
+            break;
+        }
+
+        struct ui_d_layer l = {
+            .layer = (uint8_t)i,
+            .state = zmk_keymap_layer_active(id) ? 1 : 0,
+        };
+
+        ui_send(UI_T_D_LAYER, &l, sizeof(l));
+    }
+}
+
 static void publish_macros(void) {
     uint8_t count = 0;
 
@@ -136,20 +161,20 @@ static void publish_pomo(void) {
 static void publish_stats(void) {
     struct ui_d_stats_snap s = {};
 
-    for (uint8_t id = 0; id < UI_STATS_MAX; id++) {
+    for (uint8_t id = 0; id < UI_STATS_MAX && id < ZMK_STATS_ID_COUNT; id++) {
         struct zmk_stats_reading r;
 
         if (zmk_stats_get(id, &r) && r.valid) {
             s.value[id] = r.value;
             s.max_value[id] = r.max_value;
             s.unit_id[id] = r.unit_id;
-            s.valid[id] = 1;
+            s.valid[id] = 1 | (r.stale ? 2 : 0);
         }
     }
     ui_send(UI_T_D_STATS_SNAP, &s, sizeof(s));
 
     const struct zmk_stats_config *cfg = zmk_stats_config_get();
-    struct ui_d_stats_cfg c = {};
+    struct ui_d_stats_cfg c = {.layout = cfg->layout};
 
     memcpy(c.metric_ids, cfg->metric_ids, MIN(sizeof(c.metric_ids), sizeof(cfg->metric_ids)));
     ui_send(UI_T_D_STATS_CFG, &c, sizeof(c));
@@ -230,12 +255,121 @@ static void publish_battery(void) {
     ui_send(UI_T_D_BATTERY, &b, sizeof(b));
 }
 
+/*
+ * Clock page config ownership. With the display stack on the peer core
+ * this image still owns what the peer cannot: settings persistence and
+ * the truthful copy the mirror re-reads on every resync. Same key as the
+ * single-image clock screen uses, so a config survives switching shapes.
+ */
+#if !IS_ENABLED(CONFIG_ZMK_DISPLAY_CLOCK_SCREEN)
+#define CLOCK_SETTINGS_SUBTREE "display/clock"
+#define CLOCK_SETTINGS_KEY "config"
+
+static struct ui_d_clock_cfg clock_cfg;
+static bool clock_cfg_valid;
+
+static uint8_t clock_cfg_sanitize(uint8_t value, uint8_t count) {
+    return value < count ? value : 0; /* enum default is 0 */
+}
+
+static void clock_cfg_sanitize_all(struct ui_d_clock_cfg *c) {
+    c->layout = clock_cfg_sanitize(c->layout, ZMK_DISPLAY_CLOCK_LAYOUT_COUNT);
+    /* clock_style/calendar_style pass through: their enum counts live with
+     * the widget on the display core, which sanitizes on apply.
+     */
+    c->hour_format = clock_cfg_sanitize(c->hour_format, ZMK_DISPLAY_CLOCK_HOUR_FORMAT_COUNT);
+    c->hour_indicator =
+        clock_cfg_sanitize(c->hour_indicator, ZMK_DISPLAY_CLOCK_HOUR_INDICATOR_COUNT);
+    c->date_format = clock_cfg_sanitize(c->date_format, ZMK_DISPLAY_CLOCK_DATE_FORMAT_COUNT);
+    c->date_visibility =
+        clock_cfg_sanitize(c->date_visibility, ZMK_DISPLAY_CLOCK_DATE_VISIBILITY_COUNT);
+}
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+static int clock_cfg_settings_set(const char *key, size_t len, settings_read_cb read_cb,
+                                  void *cb_arg) {
+    struct ui_d_clock_cfg loaded;
+    int err = zmk_settings_blob_read(key, len, read_cb, cb_arg, CLOCK_SETTINGS_KEY, &loaded,
+                                     sizeof(loaded), "clock config");
+
+    if (err <= 0) {
+        return err;
+    }
+
+    clock_cfg_sanitize_all(&loaded);
+    clock_cfg = loaded;
+    clock_cfg_valid = true;
+
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(ui_link_clock_cfg, CLOCK_SETTINGS_SUBTREE, NULL,
+                               clock_cfg_settings_set, NULL, NULL);
+#endif /* CONFIG_SETTINGS */
+
+static void publish_clock_cfg(void) {
+    if (clock_cfg_valid) {
+        ui_send(UI_T_D_CLOCK_CFG, &clock_cfg, sizeof(clock_cfg));
+    }
+}
+
+static void clock_cfg_update(const struct ui_d_clock_cfg *cfg) {
+    clock_cfg = *cfg;
+    clock_cfg_valid = true;
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+    zmk_settings_blob_save(CLOCK_SETTINGS_SUBTREE "/" CLOCK_SETTINGS_KEY, &clock_cfg,
+                           sizeof(clock_cfg), "clock config");
+#endif
+    /* Echo down: the UI core applied optimistically on tap and follows
+     * the sanitized truth from here.
+     */
+    ui_send(UI_T_D_CLOCK_CFG, &clock_cfg, sizeof(clock_cfg));
+}
+#else /* this core owns the clock screen: the seam is the screen's own setter */
+static void publish_clock_cfg(void) {
+    struct zmk_display_clock_config c;
+
+    if (zmk_display_clock_config_get(&c) != 0) {
+        return;
+    }
+
+    struct ui_d_clock_cfg m = {
+        .layout = c.layout,
+        .clock_style = c.clock_style,
+        .calendar_style = c.calendar_style,
+        .hour_format = c.hour_format,
+        .hour_indicator = c.hour_indicator,
+        .date_format = c.date_format,
+        .date_visibility = c.date_visibility,
+    };
+
+    ui_send(UI_T_D_CLOCK_CFG, &m, sizeof(m));
+}
+
+static void clock_cfg_update(const struct ui_d_clock_cfg *cfg) {
+    struct zmk_display_clock_config next = {
+        .layout = cfg->layout,
+        .clock_style = cfg->clock_style,
+        .calendar_style = cfg->calendar_style,
+        .hour_format = cfg->hour_format,
+        .hour_indicator = cfg->hour_indicator,
+        .date_format = cfg->date_format,
+        .date_visibility = cfg->date_visibility,
+    };
+
+    zmk_display_clock_config_set(&next); /* persists + raises; our listener republishes */
+}
+#endif
+
 void zmk_ui_state_client_resync(void) {
     publish_keymap_layers();
+    publish_layers();
     publish_macros();
     publish_pomo();
     publish_stats();
     publish_display_cfg();
+    publish_clock_cfg();
     publish_battery();
     publish_time();
 }
@@ -407,6 +541,30 @@ bool zmk_ui_state_client_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         };
 
         display_cfg_update(&cfg); /* persists + re-raises to the mirror */
+        break;
+    }
+    case UI_T_U_STATS_CFG_SET: {
+        if (len != sizeof(struct ui_d_stats_cfg)) {
+            return true;
+        }
+#if IS_ENABLED(CONFIG_ZMK_STATS)
+        const struct ui_d_stats_cfg *m = (const struct ui_d_stats_cfg *)payload;
+        struct zmk_stats_config cfg = {.layout = m->layout};
+
+        memcpy(cfg.metric_ids, m->metric_ids, MIN(sizeof(cfg.metric_ids), sizeof(m->metric_ids)));
+
+        /* Clamp + persist + raise: the stats listener republishes the
+         * stored truth down, which is what repaints the UI core.
+         */
+        zmk_stats_config_set(&cfg);
+#endif
+        break;
+    }
+    case UI_T_U_CLOCK_CFG_SET: {
+        if (len != sizeof(struct ui_d_clock_cfg)) {
+            return true;
+        }
+        clock_cfg_update((const struct ui_d_clock_cfg *)payload);
         break;
     }
     default:

@@ -163,7 +163,11 @@ ZMK_UI_WORK_DEFINE(nav_work, nav_work_cb) {
     }
 
     LOG_INF("keymap screen layer -> %u", target);
-    zmk_ui_remote_send_layer_to((uint8_t)id);
+    /* The bus carries the INDEX (host maps it where the keymap lives);
+     * shipping the devicetree id here only looked right while the
+     * index->id table was the identity.
+     */
+    zmk_ui_remote_send_layer_to((uint8_t)target);
 }
 
 /* Tile labels: built in tile_label.c (shared with the UI bus client) */
@@ -224,7 +228,10 @@ static void refresh(void) {
         return;
     }
 
-    zmk_keymap_layer_index_t cur = zmk_keymap_highest_layer_active();
+    /* Mirror on the UI core, engine here: the bus never mutates a local
+     * keymap, so reading the engine on the peer would freeze the pips.
+     */
+    zmk_keymap_layer_index_t cur = zmk_ui_remote_highest_layer_active();
     zmk_keymap_layer_id_t layer = zmk_keymap_layer_index_to_id(cur);
     unsigned int count = layer_count();
     char buf[16];
