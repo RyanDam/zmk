@@ -34,6 +34,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 
+#include <string.h>
+
 #include <xtensa_breadcrumb.h>
 
 #include <esp_attr.h>
@@ -337,6 +339,106 @@ static void print_progress(const struct shell *sh, const volatile struct amp_cru
                 c->spare[AMP_SPARE_DEV_INIT]);
 }
 
+/* The responsiveness bench block (a separate fixed page: crumb_shm.h AMP_BENCH_*).
+ * Rates are for the UI core's last 1 Hz window; the max figures are since boot.
+ */
+static void print_bench(const struct shell *sh) {
+    const volatile struct amp_bench *b = (const volatile struct amp_bench *)AMP_BENCH_BASE;
+
+    if (b->cell[AMP_BENCH_MAGIC_CELL] != AMP_BENCH_MAGIC) {
+        shell_print(sh, "bench: not reporting (UI core never wrote the block)");
+        return;
+    }
+
+    shell_print(sh,
+                "bench window %u ms: panel %u fps (push avg %u us, last %u, max %u), renders "
+                "%u regions/s",
+                b->cell[AMP_BENCH_WINDOW_MS], b->cell[AMP_BENCH_FPS_PUSH],
+                b->cell[AMP_BENCH_PUSH_US_AVG], b->cell[AMP_BENCH_PUSH_US_LAST],
+                b->cell[AMP_BENCH_PUSH_US_MAX], b->cell[AMP_BENCH_FPS_ANIM]);
+    shell_print(sh, "  since boot: %u pushes, %u merges (max %u us), transpose max %u us",
+                b->cell[AMP_BENCH_PUSH_N], b->cell[AMP_BENCH_MERGE_N],
+                b->cell[AMP_BENCH_MERGE_US_MAX], b->cell[AMP_BENCH_TRANSPOSE_US_MAX]);
+    shell_print(
+        sh, "  touch: worst indev poll gap %u ms (last %u), worst event->poll latency %u ms",
+        b->cell[AMP_BENCH_GAP_MAX_MS], b->cell[AMP_BENCH_LG1], b->cell[AMP_BENCH_LAT_MAX_MS]);
+    shell_print(sh, "  pixels lag: screen move -> push complete, worst %u ms",
+                b->cell[AMP_BENCH_LAG_MS]);
+    shell_print(sh, "  recoveries: %u done (last err %d), request %u",
+                b->cell[AMP_BENCH_RECOVER_DONE_N], (int)b->cell[AMP_BENCH_RECOVER_LAST_ERR],
+                b->cell[AMP_BENCH_RECOVER_REQ]);
+    shell_print(sh, "  pattern: req 0x%x (0xffffffff off, n=LVGL, 0x100+n=direct), last err %d",
+                b->cell[AMP_BENCH_PAT], (int)b->cell[AMP_BENCH_PAT_ERR]);
+    shell_print(sh, "  shadow readback 0x%x — must be wire-order colour twice (red 0x00f800f8)",
+                b->cell[AMP_BENCH_PAT_RD]);
+}
+
+/* Panel-desync diagnostic: the glass frozen while `crash` shows frames still
+ * being pushed at speed is a panel-side fault, and a soft re-init + shadow
+ * re-push should bring the image back within seconds (brief black flash).
+ * If it does not, the frame content itself is suspect. Bench-only file.
+ */
+static int cmd_panelrecover(const struct shell *sh, size_t argc, char **argv) {
+    volatile struct amp_bench *b = (volatile struct amp_bench *)AMP_BENCH_BASE;
+
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    if (b->cell[AMP_BENCH_MAGIC_CELL] != AMP_BENCH_MAGIC) {
+        shell_error(sh, "panelrecover: UI core not reporting — nothing to recover");
+        return -ENOTCONN;
+    }
+
+    b->cell[AMP_BENCH_RECOVER_REQ]++;
+    shell_print(sh,
+                "panelrecover: request %u written — panel re-inits (black flash) and the "
+                "shadow frame re-pushes within ~2 s",
+                b->cell[AMP_BENCH_RECOVER_REQ]);
+    return 0;
+}
+
+SHELL_CMD_REGISTER(panelrecover, NULL, "a19 bench: force panel re-init + shadow re-push",
+                   cmd_panelrecover);
+
+/* Bus-vs-content discriminator: see AMP_BENCH_PAT in crumb_shm.h. The UI core
+ * applies it within a second; watch the glass, not the console.
+ */
+static int cmd_benchpat(const struct shell *sh, size_t argc, char **argv) {
+    static const struct {
+        const char *name;
+        uint32_t value;
+    } pats[] = {
+        {"off", 0xFFFFFFFF}, {"red", 0},        {"green", 1},      {"blue", 2},
+        {"white", 3},        {"black", 4},      {"dred", 0x100},   {"dgreen", 0x101},
+        {"dblue", 0x102},    {"dwhite", 0x103}, {"dblack", 0x104},
+    };
+    volatile struct amp_bench *b = (volatile struct amp_bench *)AMP_BENCH_BASE;
+
+    if (argc < 2) {
+        shell_print(sh, "usage: benchpat off|red|green|blue|white|black|d<same>");
+        return -EINVAL;
+    }
+    if (b->cell[AMP_BENCH_MAGIC_CELL] != AMP_BENCH_MAGIC) {
+        shell_error(sh, "benchpat: UI core not reporting");
+        return -ENOTCONN;
+    }
+
+    for (size_t i = 0; i < ARRAY_SIZE(pats); i++) {
+        if (strcmp(argv[1], pats[i].name) == 0) {
+            b->cell[AMP_BENCH_PAT] = pats[i].value;
+            shell_print(sh, "benchpat: %s -> 0x%x (glass is the readout; `benchpat off` to end)",
+                        pats[i].name, pats[i].value);
+            return 0;
+        }
+    }
+
+    shell_error(sh, "benchpat: unknown pattern %s", argv[1]);
+    return -EINVAL;
+}
+
+SHELL_CMD_REGISTER(benchpat, NULL, "a19 bench: solid colour — n=LVGL route, d*=driver-direct",
+                   cmd_benchpat);
+
 static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     const volatile struct amp_crumb *crumbs = (const volatile struct amp_crumb *)AMP_CRUMB_BASE;
 
@@ -347,6 +449,7 @@ static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     print_crumb(sh, "core 1 (UI)", &crumbs[1]);
     print_stage(sh);
     print_progress(sh, &crumbs[1]);
+    print_bench(sh);
 
     return 0;
 }

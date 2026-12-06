@@ -92,9 +92,55 @@
 #define AMP_SPARE_CYCLE 12     /* screen cycle: (screen index << 8) | screens registered */
 #define AMP_SPARE_PRESSES 13   /* touch-downs seen on this core's input bus */
 #define AMP_SPARE_TOUCH_EV 14  /* input events this core has broadcast (touches) */
-#define AMP_SPARE_INDEV_DIAG 15 /* pointer indevs: [31]=first cb is bench, [15:12]=count, [11:0]=events (capped) */
+#define AMP_SPARE_INDEV_DIAG                                                                       \
+    15 /* pointer indevs: [31]=first cb is bench, [15:12]=count, [11:0]=events (capped) */
+
+/*
+ * Responsiveness bench cells (a19 perf work): the UI core's render/flush/touch
+ * pipeline priced per step, written by appcpu_psram.c from the panel driver's
+ * stats plus its own timers, read by the host's `crash`. A separate fixed
+ * block, not more `spare` cells, because the crumb slot is exactly 0x80 bytes
+ * (a 16th spare would spill into the unused third slot — fine by accident, not
+ * by design) and these cells need room to grow with the measurement plan.
+ */
+#define AMP_BENCH_BASE 0x3fce56a0
+#define AMP_BENCH_MAGIC 0x5a1b2200U
+
+#define AMP_BENCH_MAGIC_CELL 0
+#define AMP_BENCH_PUSH_N 1 /* panel pushes (full frames streamed) since init */
+#define AMP_BENCH_PUSH_US_LAST 2
+#define AMP_BENCH_PUSH_US_MAX 3
+#define AMP_BENCH_PUSH_US_SUM 4 /* wraps; the host prints rates the bench computed per window */
+#define AMP_BENCH_FPS_PUSH 5    /* pushes/s over the bench's last 5 s window */
+#define AMP_BENCH_FPS_ANIM 6    /* shadow-region merges/s: LVGL's partial render rate */
+#define AMP_BENCH_MERGE_N 7     /* partial-region merges into the shadow frame */
+#define AMP_BENCH_MERGE_US_MAX 8
+#define AMP_BENCH_GAP_MAX_MS 9  /* worst gap between indev read_cb calls: the touch-blind window */
+#define AMP_BENCH_LAT_MAX_MS 10 /* worst touch-event-to-LVGL-poll latency */
+#define AMP_BENCH_LAG_MS 11     /* animation move -> next push completion (pixels latency) */
+#define AMP_BENCH_TRANSPOSE_US_MAX 12 /* software-rotate pass into the PSRAM frame */
+#define AMP_BENCH_LG1 13              /* last indev poll gap sample, ms */
+#define AMP_BENCH_PUSH_US_AVG 14      /* mean push time over the window */
+#define AMP_BENCH_WINDOW_MS 15        /* the window the per-second figures came from */
+#define AMP_BENCH_RECOVER_REQ 16      /* host writes N; UI recovers when N changes */
+#define AMP_BENCH_RECOVER_DONE_N 17   /* UI counts completed recoveries */
+#define AMP_BENCH_RECOVER_LAST_ERR 18 /* what the last recovery returned */
+#define AMP_BENCH_PAT                                                                              \
+    19                       /* pattern req: 0xffffffff off, 0..4 LVGL route,                      \
+                              * 0x100..0x104 driver-direct shadow paint */
+#define AMP_BENCH_PAT_ERR 20 /* what the last direct pattern paint returned */
+#define AMP_BENCH_PAT_RD                                                                           \
+    21 /* shadow readback sample after fill: [31:16][15:0] two u16 —                             \
+        * equals colour<<0|16 iff the bytes the push sends are the                                 \
+        * bytes the paint wrote (exonerates PSRAM and the feed) */
 
 #ifndef _ASMLANGUAGE
+
+#include <stdint.h>
+
+struct amp_bench {
+    volatile uint32_t cell[24];
+};
 
 #include <stdint.h>
 

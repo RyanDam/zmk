@@ -48,6 +48,11 @@
 
 #include "crumb_shm.h"
 
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+#include <zmk/axs15231b_stats.h>
+#include <zmk/axs15231b_recovery.h>
+#endif
+
 extern char __appcpu_ext_ram_start[];
 extern char __appcpu_ext_ram_end[];
 
@@ -84,6 +89,17 @@ static uint32_t reported(unsigned int cell) {
     }
 
     return ui_crumb->spare[cell];
+}
+
+/* Responsiveness bench block (see crumb_shm.h AMP_BENCH_*): a separate fixed
+ * page so the crumb slot's spare[] stays what it was designed to be. */
+static volatile struct amp_bench *const bench_cells =
+    (volatile struct amp_bench *)(uintptr_t)AMP_BENCH_BASE;
+
+static void bcell(unsigned int i, uint32_t value) {
+    if (IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
+        bench_cells->cell[i] = value;
+    }
 }
 
 /* A failed placement is not a mystery: the value says which check, not just "something broke". */
@@ -163,6 +179,23 @@ static volatile int32_t bench_raw_cur_x;
 static volatile int32_t bench_raw_cur_y;
 static volatile bool bench_raw_down;
 
+/* Transitions, not a latch. The latch lost every press that began and ended
+ * inside one LVGL poll window — and with the panel busy, windows were hundreds
+ * of ms. One press slot and one release slot, each timestamped, survive any
+ * window; a press is held until its release is seen, so drags stay drags.
+ */
+static volatile bool q_down_pending;
+static volatile bool q_up_pending;
+static volatile bool q_presented;
+static volatile uint32_t q_down_cyc;
+
+/* Poll cadence as LVGL sees it: the worst gap between read_cb calls is the
+ * touch-blind window, whatever its cause (render burst, blocked flush path). */
+static uint32_t bench_last_read_cyc;
+static volatile uint32_t bench_gap_max_ms;
+static volatile uint32_t bench_gap_last_ms;
+static volatile uint32_t bench_lat_max_ms;
+
 static void bench_raw_input_cb(struct input_event *evt, void *user_data) {
     ARG_UNUSED(user_data);
 
@@ -173,10 +206,16 @@ static void bench_raw_input_cb(struct input_event *evt, void *user_data) {
             bench_raw_cur_y = evt->value;
         }
     } else if (evt->type == INPUT_EV_KEY && evt->code == INPUT_BTN_TOUCH) {
-        bench_raw_down = evt->value != 0;
         if (evt->value != 0) {
             press_count++;
+            if (!q_down_pending && !q_presented) {
+                q_down_cyc = k_cycle_get_32();
+                q_down_pending = true;
+            }
+        } else {
+            q_up_pending = true;
         }
+        bench_raw_down = evt->value != 0;
     }
     input_events++;
 }
@@ -210,6 +249,31 @@ static volatile bool inject_active;
 static volatile bool inject_down;
 static volatile int32_t inject_rx, inject_ry;
 
+static bool bench_consume_transition(uint32_t now) {
+    if (q_down_pending) {
+        uint32_t lat = k_cyc_to_ms_floor32(now - q_down_cyc);
+
+        q_down_pending = false;
+        q_presented = true;
+        if (lat > bench_lat_max_ms) {
+            bench_lat_max_ms = lat;
+        }
+        return true;
+    }
+
+    if (q_presented) {
+        if (q_up_pending) {
+            q_up_pending = false;
+            q_presented = false;
+            return false;
+        }
+        return true; /* finger still down: hold the press */
+    }
+
+    q_up_pending = false; /* a release nobody pressed for (boot/ghost): drop it */
+    return false;
+}
+
 static void bench_indev_read(lv_indev_t *indev, lv_indev_data_t *data) {
     ARG_UNUSED(indev);
 
@@ -219,20 +283,37 @@ static void bench_indev_read(lv_indev_t *indev, lv_indev_data_t *data) {
     int32_t phys_x = (raw_x - 12) * 319 / 298;
     int32_t phys_y = (raw_y - 14) * 479 / 447;
 
+    uint32_t now = k_cycle_get_32();
+
+    if (bench_last_read_cyc != 0U) {
+        uint32_t gap = k_cyc_to_ms_floor32(now - bench_last_read_cyc);
+
+        if (gap > bench_gap_max_ms) {
+            bench_gap_max_ms = gap;
+        }
+        bench_gap_last_ms = gap;
+    }
+    bench_last_read_cyc = now;
+
     bench_read_calls++;
     bench_last_lx = phys_x;
     bench_last_ly = phys_y;
+
+    bool pressed;
+
     if (inject_active) {
+        pressed = inject_down;
         inject_polls_total++;
         if (inject_down) {
             inject_polls_pressed++;
         }
+    } else {
+        pressed = bench_consume_transition(now);
     }
 
     data->point.x = (lv_coord_t)CLAMP(phys_x, 0, 319);
     data->point.y = (lv_coord_t)CLAMP(phys_y, 0, 479);
-    data->state = (inject_active ? inject_down : bench_raw_down) ? LV_INDEV_STATE_PRESSED
-                                                                 : LV_INDEV_STATE_RELEASED;
+    data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 /* Inverse of bench_indev_read, for injecting a click at a logical point. */
@@ -257,6 +338,49 @@ static void count_flush(lv_event_t *e) {
 static void lvgl_report(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(report_work, lvgl_report);
 
+/* Panel-desync diagnostic (a19 responsiveness): the glass can sit frozen while
+ * these cells show 23 fps — frames pushed fine, panel not latching them (a
+ * stray in-band byte decodes as a command; errno stays 0). The host's
+ * `panelrecover` bumps a request cell; here we re-init the panel and re-push
+ * the shadow. The image returning proves the fault is panel-side, not content;
+ * it not returning moves suspicion back onto the shadow/push path.
+ */
+static void recover_repaint(void *user_data) {
+    lv_display_t *d = lv_display_get_default();
+
+    ARG_UNUSED(user_data);
+    if (d != NULL) {
+        /* Full re-render, not just a shadow re-push: if the glass still shows
+         * noise afterwards, the pixels were wrong before the bus too.
+         */
+        lv_obj_invalidate(lv_display_get_screen_active(d));
+        lv_obj_invalidate(lv_layer_top());
+    }
+}
+
+static void panel_recover_work(struct k_work *work) {
+    int err = zmk_axs15231b_recover(disp_dev, false);
+
+    ARG_UNUSED(work);
+    bcell(AMP_BENCH_RECOVER_DONE_N, bench_cells->cell[AMP_BENCH_RECOVER_DONE_N] + 1U);
+    bcell(AMP_BENCH_RECOVER_LAST_ERR, (uint32_t)err);
+    (void)lv_async_call(recover_repaint, NULL);
+}
+K_WORK_DEFINE(panel_recover_work_item, panel_recover_work);
+
+static void panel_recover_poll(void) {
+    static uint32_t seen_req;
+
+    if (!IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
+        return;
+    }
+
+    if (bench_cells->cell[AMP_BENCH_RECOVER_REQ] != seen_req) {
+        seen_req = bench_cells->cell[AMP_BENCH_RECOVER_REQ];
+        k_work_submit(&panel_recover_work_item);
+    }
+}
+
 /* A live stamp and a clickable label on LVGL's TOP layer — top survives screen
  * switches, so the glass always carries evidence and the injection target always
  * exists. A number ticking there is a frame that was built, flushed and pushed
@@ -271,7 +395,7 @@ static volatile uint32_t hit_count;
 
 /* Where the chain breaks, seen from the widget side: bits accumulate for every
  * LVGL event the hit label receives — PRESSED 1, RELEASED 2, CLICKED 4,
- * PRESS_LOST 8, SCROLL_BEGIN 16, GESTURE 32. 0 = the hit-test never reached
+ * PRESS_LOST 8, PRESS_KEEP_ON 16, GESTURE 32. 0 = the hit-test never reached
  * the label (geometry); 1|2 without 4 = the CLICKED wiring; 1|8 = press lost
  * (a scroll or another object grabbed it).
  */
@@ -327,8 +451,34 @@ enum bench_phase {
     BENCH_INJECT_PRESS,
     BENCH_INJECT_RELEASE,
     BENCH_INJECT_DONE,
+    BENCH_ANIM,
     BENCH_DONE,
 };
+
+/* Animation phase: the pipeline can only be priced under continuous content
+ * change — a still screen proves the panel is quiet, not that it is fast. A
+ * 33 ms LVGL timer moves the stamp label so LVGL invalidates ~30 times/s;
+ * push-rate (fps) then rides the frame path, and the injection rounds repeat
+ * on top of it: a click that lands mid-push is the responsiveness verdict. */
+#define BENCH_ANIM_MS 10000U
+static uint32_t anim_started_ms;
+static volatile bool anim_on;
+
+static void anim_tick(lv_timer_t *timer) {
+    static uint32_t anim_frame;
+    static int32_t drift;
+
+    ARG_UNUSED(timer);
+    if (!anim_on) {
+        return;
+    }
+
+    anim_frame++;
+    drift = (int32_t)(anim_frame % 320U) - 160;
+    lv_label_set_text_fmt(stamp_label, "anim %u f%u p%u", anim_frame % 1000U, flush_count,
+                          (unsigned)press_count);
+    lv_obj_set_style_translate_x(stamp_label, drift, 0);
+}
 
 static enum bench_phase phase = BENCH_CYCLE;
 static uint32_t phase_ticks;
@@ -336,6 +486,95 @@ static uint32_t screen_i;
 static uint32_t hits_before;
 static uint32_t press_i;
 static uint32_t cycle_id_bits; /* [3:0] goto landed on i, [11:8] find(name) rank ok */
+
+/* Bus-vs-content discriminator for a glass that shows noise even cold. Cell
+ * AMP_BENCH_PAT: 0xffffffff off; 0..4 = solid colour through the full LVGL
+ * route (render -> merge -> push); 0x100..0x104 = the same colour painted
+ * straight into the driver's shadow and pushed, LVGL parked so the shadow
+ * stays pure. Noise under the direct paint is bus or panel; clean direct
+ * with noisy LVGL route is the render/merge path. Runs on the LVGL thread
+ * (from the stamp timer), so touching LVGL objects here is legal.
+ */
+#define AMP_PAT_OFF 0xFFFFFFFFU
+#define AMP_PAT_DIRECT 0x100U
+
+/* Wire-order RGB565: the frame chain carries LVGL's RGB565_SWAPPED emission
+ * (pre-byte-swapped), so a plain 565 value here arrives channel-mangled.
+ * Swapped: red 0xF800 -> 0x00F8, green 0x07E0 -> 0xE007, blue 0x001F -> 0xF800. */
+static const uint16_t pat565[] = {0x00F8, 0xE007, 0xF800, 0xFFFF, 0x0000};
+static const uint32_t pathex[] = {0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF, 0x000000};
+static lv_obj_t *pat_overlay;
+static uint32_t pat_active = AMP_PAT_OFF;
+
+static void pat_restore(void) {
+    lv_display_t *d = lv_display_get_default();
+
+    if (pat_overlay != NULL) {
+        lv_obj_delete(pat_overlay);
+        pat_overlay = NULL;
+    }
+    pat_active = AMP_PAT_OFF;
+    anim_on = phase == BENCH_ANIM;
+    if (d != NULL) {
+        /* The shadow holds pattern pixels: force a full re-render to replace them. */
+        lv_obj_invalidate(lv_display_get_screen_active(d));
+        lv_obj_invalidate(lv_layer_top());
+    }
+}
+
+static void bench_pat_tick(void) {
+    uint32_t want = AMP_PAT_OFF;
+
+    if (IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
+        want = bench_cells->cell[AMP_BENCH_PAT];
+    }
+
+    if ((want < ARRAY_SIZE(pat565)) ||
+        ((want >= AMP_PAT_DIRECT) && (want < AMP_PAT_DIRECT + ARRAY_SIZE(pat565)))) {
+        /* valid request */
+    } else {
+        want = AMP_PAT_OFF;
+    }
+
+    if (want == AMP_PAT_OFF) {
+        if (pat_active != AMP_PAT_OFF) {
+            pat_restore();
+        }
+        return;
+    }
+
+    /* Pattern owns the glass: park the load generator so nothing merges over it. */
+    anim_on = false;
+    pat_active = want;
+
+    if (want >= AMP_PAT_DIRECT) {
+        uint32_t rd = 0;
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+        int err = zmk_axs15231b_bench_pattern(disp_dev, pat565[want - AMP_PAT_DIRECT], &rd);
+#else
+        int err = -ENOTSUP; /* pattern paint needs the shadow frame */
+#endif
+
+        if (IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
+            bcell(AMP_BENCH_PAT_ERR, (uint32_t)err);
+            bcell(AMP_BENCH_PAT_RD, rd);
+        }
+        if (pat_overlay != NULL) {
+            lv_obj_delete(pat_overlay);
+            pat_overlay = NULL;
+        }
+        return;
+    }
+
+    if (pat_overlay == NULL) {
+        pat_overlay = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(pat_overlay);
+        lv_obj_set_size(pat_overlay, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_style_bg_opa(pat_overlay, LV_OPA_COVER, 0);
+    }
+    lv_obj_set_style_bg_color(pat_overlay, lv_color_hex(pathex[want]), 0);
+    lv_obj_move_foreground(pat_overlay);
+}
 
 static void bench_step(void) {
     uint32_t total = (uint32_t)zmk_display_screen_count();
@@ -430,7 +669,20 @@ static void bench_step(void) {
          * so a clean zero-land result cannot read as "still pending".
          */
         report(AMP_SPARE_INJECT, 0x100U | (hit_count - hits_before));
-        phase = BENCH_DONE;
+        anim_on = true; /* rounds 2+ run on top of the animation, never instead */
+        anim_started_ms = k_uptime_get_32();
+        phase = BENCH_ANIM;
+        phase_ticks = 0;
+        break;
+
+    case BENCH_ANIM:
+        /* Steady load forever; every ~10 s slip in a click round to re-prove
+         * taps land mid-animation, then return to load.
+         */
+        if (k_uptime_get_32() - anim_started_ms > BENCH_ANIM_MS) {
+            phase = BENCH_INJECT_PRE;
+            phase_ticks = 0;
+        }
         break;
 
     case BENCH_DONE:
@@ -438,11 +690,73 @@ static void bench_step(void) {
     }
 }
 
+static volatile uint32_t stamp_move_ms;
+
+/* 1 Hz on the LVGL thread, with the stamp: copy the panel driver's frame-path
+ * prices into the shared bench cells and compute per-window rates. µs sums
+ * wrap; plain u32 diffs are wrap-safe. A window's lag cell is the age of the
+ * bench's last screen move when a push completed after it — animation-to-
+ * pixels, ± one in-flight frame. */
+static void bench_stats_tick(void) {
+    static uint32_t last_ms;
+    static uint32_t last_push_n;
+    static uint32_t last_push_us_sum;
+    static uint32_t last_merge_n;
+
+    uint32_t now = k_uptime_get_32();
+    uint32_t window = now - last_ms;
+    uint32_t dn = zmk_axs_stats.push_n - last_push_n;
+    uint32_t dus = zmk_axs_stats.push_us_sum - last_push_us_sum;
+    uint32_t dmerge = zmk_axs_stats.merge_n - last_merge_n;
+
+    bcell(AMP_BENCH_MAGIC_CELL, AMP_BENCH_MAGIC);
+    bcell(AMP_BENCH_PUSH_N, zmk_axs_stats.push_n);
+    bcell(AMP_BENCH_PUSH_US_LAST, zmk_axs_stats.push_us_last);
+    bcell(AMP_BENCH_PUSH_US_MAX, zmk_axs_stats.push_us_max);
+    bcell(AMP_BENCH_PUSH_US_SUM, zmk_axs_stats.push_us_sum);
+    bcell(AMP_BENCH_FPS_PUSH, window > 0U ? (dn * 1000U) / window : 0U);
+    bcell(AMP_BENCH_FPS_ANIM, window > 0U ? (dmerge * 1000U) / window : 0U);
+    bcell(AMP_BENCH_PUSH_US_AVG, dn > 0U ? dus / dn : 0U);
+    bcell(AMP_BENCH_WINDOW_MS, window);
+    bcell(AMP_BENCH_MERGE_N, zmk_axs_stats.merge_n);
+    bcell(AMP_BENCH_MERGE_US_MAX, zmk_axs_stats.merge_us_max);
+    bcell(AMP_BENCH_TRANSPOSE_US_MAX, zmk_axs_stats.transpose_us_max);
+    bcell(AMP_BENCH_GAP_MAX_MS, bench_gap_max_ms);
+    bcell(AMP_BENCH_LG1, bench_gap_last_ms);
+    bcell(AMP_BENCH_LAT_MAX_MS, bench_lat_max_ms);
+
+    if (stamp_move_ms != 0U && pat_active == AMP_PAT_OFF &&
+        zmk_axs_stats.push_done_ms > stamp_move_ms) {
+        uint32_t lag = zmk_axs_stats.push_done_ms - stamp_move_ms;
+
+        /* A push completing before the first post-move render even queued reads
+         * as an enormous negative wrap; nothing real takes more than seconds. */
+        if (lag < 10000U && lag > bench_cells->cell[AMP_BENCH_LAG_MS]) {
+            bcell(AMP_BENCH_LAG_MS, lag);
+        }
+    }
+
+    last_ms = now;
+    last_push_n = zmk_axs_stats.push_n;
+    last_push_us_sum = zmk_axs_stats.push_us_sum;
+    last_merge_n = zmk_axs_stats.merge_n;
+}
+
 static void stamp_tick(lv_timer_t *timer) {
     static bool head_start_done;
     static uint32_t head_start_ticks;
     lv_point_t pt = {0xFFFF, 0xFFFF};
     lv_indev_t *indev = lv_indev_get_next(NULL);
+
+    panel_recover_poll();
+    bench_pat_tick();
+
+    if (pat_active != AMP_PAT_OFF) {
+        if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)) {
+            bench_stats_tick();
+        }
+        return; /* pattern owns the glass: stamp and phase machine stay out of it */
+    }
 
     while (indev != NULL) {
         if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
@@ -454,6 +768,11 @@ static void stamp_tick(lv_timer_t *timer) {
 
     lv_label_set_text_fmt(stamp_label, "core1 f%u t%u,%u p%u", flush_count, (unsigned)pt.x,
                           (unsigned)pt.y, (unsigned)press_count);
+    stamp_move_ms = k_uptime_get_32();
+
+    if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)) {
+        bench_stats_tick();
+    }
 
     if (!head_start_done) {
         if (++head_start_ticks < 4U) {
@@ -499,6 +818,7 @@ static void stamp_make(void *user_data) {
     lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_GESTURE, NULL);
 
     lv_timer_create(stamp_tick, 1000, NULL);
+    lv_timer_create(anim_tick, 33, NULL);
 
 #if DT_HAS_CHOSEN(zephyr_touch)
     {
@@ -571,8 +891,6 @@ static void lvgl_report(struct k_work *work) {
 
         while (indev != NULL) {
             if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
-                lv_point_t pt;
-
                 ptr_count++;
                 if (ptr_count == 1U) {
                     if (lv_indev_get_read_cb(indev) == bench_indev_read) {
@@ -598,6 +916,19 @@ static int ui_core_check(void) {
      * faulted partway, which is a different answer from never having run at all.
      */
     report(AMP_SPARE_PROGRESS, AMP_PROGRESS_MAGIC);
+
+    /* Shared memory survives a reset; a max-style cell would otherwise carry
+     * the previous image's (or an old firmware's) worst case into this run.
+     */
+    if (IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
+        for (unsigned int i = 0; i < ARRAY_SIZE(bench_cells->cell); i++) {
+            bench_cells->cell[i] = 0U;
+        }
+        /* Pattern off must be the post-reset value too: 0 is a valid request
+         * (red via the LVGL route) and must not self-arm from stale shm.
+         */
+        bench_cells->cell[AMP_BENCH_PAT] = 0xFFFFFFFFU;
+    }
 
     /* Deliberately not returned: an error from SYS_INIT panics the core, which would replace a
      * verdict with a second mystery. The code lands in the `slice` cell instead.
