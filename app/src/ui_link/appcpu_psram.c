@@ -45,6 +45,8 @@
 #include <lvgl.h>
 
 #include <zmk/display/screens.h>
+#include <zmk/display/clock_screen.h>
+#include <zmk/ui_state_remote.h>
 
 #include "crumb_shm.h"
 
@@ -451,9 +453,140 @@ enum bench_phase {
     BENCH_INJECT_PRESS,
     BENCH_INJECT_RELEASE,
     BENCH_INJECT_DONE,
+    BENCH_ACTION,
+    BENCH_ACTION_WAIT,
     BENCH_ANIM,
     BENCH_DONE,
 };
+
+/* Action-loop self-verify (runs once, between injection rounds and the load
+ * animation): each step sends one semantic UI command UP and waits for the
+ * host's echo in the DOWN mirror — the exact core1->core0->core1 path the
+ * screens live on. A green cell proves the whole chain, so a screen action
+ * silently doing nothing cannot pass as healthy. Every send recomputes from
+ * the mirror, so retries and re-runs stay correct; every step restores what
+ * it changed.
+ */
+#define ACT_FAIL(step, observed, expected)                                                         \
+    (((step) << 24) | (((observed) & 0xFFFFU) << 8) | ((expected) & 0xFFU))
+#define ACT_WAIT_TICKS 8U /* 1 s ticks: a round trip is ms; 8 s means it is gone */
+
+static uint32_t act_bits;
+static uint32_t act_step;
+static uint32_t act_expected;
+static bool act_sent;
+static struct zmk_stats_config act_stats_restore;
+static struct ui_d_clock_cfg act_clock_restore;
+
+/* mirror value of the step's asserted field, encoded as a u32 */
+static uint32_t act_poll(void) {
+    switch (act_step) {
+    case 0U:
+        return zmk_ui_remote_highest_layer_active();
+    case 1U:
+        return zmk_ui_remote_pomo_running() ? 1U : 0U;
+    case 2U:
+        return zmk_ui_remote_stats_config_get()->metric_ids[0];
+    default: {
+        struct ui_d_clock_cfg cc;
+
+        return zmk_ui_remote_clock_cfg(&cc) ? cc.layout : 0xFFU;
+    }
+    }
+}
+
+static bool act_ready(void) {
+    struct ui_d_clock_cfg cc;
+
+    switch (act_step) {
+    case 0U:
+        return zmk_ui_remote_keymap_layers() >= 2U;
+    case 3U:
+        return zmk_ui_remote_clock_cfg(&cc);
+    default:
+        return true;
+    }
+}
+
+static void act_send(void) {
+    switch (act_step) {
+    case 0U: {
+        uint8_t cur = zmk_ui_remote_highest_layer_active();
+        uint8_t target = ((unsigned int)cur + 1U < zmk_ui_remote_keymap_layers()) ? cur + 1 : 1;
+
+        act_expected = target;
+        zmk_ui_remote_send_layer_to(target);
+        break;
+    }
+    case 1U: {
+        bool was = zmk_ui_remote_pomo_running();
+
+        act_expected = was ? 0U : 1U;
+        zmk_ui_remote_send_pomo_cmd(was ? UI_POMO_CANCEL : UI_POMO_START);
+        break;
+    }
+    case 2U: {
+        struct zmk_stats_config next = *zmk_ui_remote_stats_config_get();
+
+        act_stats_restore = next;
+        act_expected = (next.metric_ids[0] % (ZMK_STATS_ID_COUNT - 1U)) + 1U;
+        next.metric_ids[0] = (uint8_t)act_expected;
+        zmk_ui_remote_stats_config_set(&next);
+        break;
+    }
+    default: {
+        struct ui_d_clock_cfg cc;
+
+        if (!zmk_ui_remote_clock_cfg(&cc)) {
+            return;
+        }
+        act_clock_restore = cc;
+        act_expected = (cc.layout + 1U) % ZMK_DISPLAY_CLOCK_LAYOUT_COUNT;
+        cc.layout = (uint8_t)act_expected;
+        zmk_ui_remote_send_clock_cfg_set(&cc);
+        break;
+    }
+    }
+    act_sent = true;
+}
+
+static void act_restore(void) {
+    switch (act_step) {
+    case 0U:
+        zmk_ui_remote_send_layer_to(0);
+        break;
+    case 1U:
+        if (zmk_ui_remote_pomo_running()) {
+            zmk_ui_remote_send_pomo_cmd(UI_POMO_CANCEL);
+        }
+        break;
+    case 2U:
+        zmk_ui_remote_stats_config_set(&act_stats_restore);
+        break;
+    default:
+        zmk_ui_remote_send_clock_cfg_set(&act_clock_restore);
+        break;
+    }
+}
+
+static void act_finish_step(bool ok) {
+    if (ok) {
+        act_bits |= BIT(act_step);
+    } else {
+        /* No LOG here: the UI core has no console. The cells below are the
+         * log — `crash` prints the verdict and this encoding.
+         */
+        uint32_t observed = act_poll();
+
+        bcell(AMP_BENCH_ACT_FAIL, ACT_FAIL(act_step, observed, act_expected));
+    }
+    if (act_sent) {
+        act_restore();
+        act_sent = false;
+    }
+    bcell(AMP_BENCH_ACT_RES, act_bits);
+    act_step++;
+}
 
 /* Animation phase: the pipeline can only be priced under continuous content
  * change — a still screen proves the panel is quiet, not that it is fast. A
@@ -669,11 +802,49 @@ static void bench_step(void) {
          * so a clean zero-land result cannot read as "still pending".
          */
         report(AMP_SPARE_INJECT, 0x100U | (hit_count - hits_before));
-        anim_on = true; /* rounds 2+ run on top of the animation, never instead */
-        anim_started_ms = k_uptime_get_32();
-        phase = BENCH_ANIM;
+        act_step = 0U;
+        phase = BENCH_ACTION;
         phase_ticks = 0;
         break;
+
+    case BENCH_ACTION:
+        if (act_step >= 4U) {
+            act_bits |= AMP_ACT_DONE;
+            bcell(AMP_BENCH_ACT_RES, act_bits);
+            anim_on = true; /* load + injection rounds resume; actions never repeat */
+            anim_started_ms = k_uptime_get_32();
+            phase = BENCH_ANIM;
+            phase_ticks = 0;
+            break;
+        }
+        if (!act_ready()) {
+            if (phase_ticks >= ACT_WAIT_TICKS) {
+                act_expected = 0U; /* mirror never arrived at all */
+                act_finish_step(false);
+            }
+            break;
+        }
+        act_send();
+        phase = BENCH_ACTION_WAIT;
+        phase_ticks = 0;
+        break;
+
+    case BENCH_ACTION_WAIT: {
+        bool settled = false;
+
+        if (act_poll() == act_expected) {
+            act_finish_step(true);
+            settled = true;
+        } else if (phase_ticks >= ACT_WAIT_TICKS) {
+            act_finish_step(false);
+            settled = true;
+        }
+        if (settled) {
+            phase = BENCH_ACTION;
+            phase_ticks = 0;
+        }
+        break;
+    }
 
     case BENCH_ANIM:
         /* Steady load forever; every ~10 s slip in a click round to re-prove
@@ -758,20 +929,26 @@ static void stamp_tick(lv_timer_t *timer) {
         return; /* pattern owns the glass: stamp and phase machine stay out of it */
     }
 
-    while (indev != NULL) {
-        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
-            lv_indev_get_point(indev, &pt);
-            break;
+    if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP)) {
+        while (indev != NULL) {
+            if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+                lv_indev_get_point(indev, &pt);
+                break;
+            }
+            indev = lv_indev_get_next(indev);
         }
-        indev = lv_indev_get_next(indev);
-    }
 
-    lv_label_set_text_fmt(stamp_label, "core1 f%u t%u,%u p%u", flush_count, (unsigned)pt.x,
-                          (unsigned)pt.y, (unsigned)press_count);
-    stamp_move_ms = k_uptime_get_32();
+        lv_label_set_text_fmt(stamp_label, "core1 f%u t%u,%u p%u", flush_count, (unsigned)pt.x,
+                              (unsigned)pt.y, (unsigned)press_count);
+        stamp_move_ms = k_uptime_get_32();
+    }
 
     if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)) {
         bench_stats_tick();
+    }
+
+    if (!IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP)) {
+        return; /* real device: the screens own the glass, no phase machine */
     }
 
     if (!head_start_done) {
@@ -791,34 +968,37 @@ static void stamp_make(void *user_data) {
         return;
     }
 
-    stamp_label = lv_label_create(top);
-    lv_label_set_text(stamp_label, "core1 f0");
-    /* Explicit gray: the theme default is near-black and this image's screens
-     * paint a black background, which made the bench overlay invisible.
-     */
-    lv_obj_set_style_text_color(stamp_label, lv_color_hex(0x9CA3AF), 0);
-    lv_obj_align(stamp_label, LV_ALIGN_TOP_RIGHT, -4, 4);
+    if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP)) {
+        stamp_label = lv_label_create(top);
+        lv_label_set_text(stamp_label, "core1 f0");
+        /* Explicit gray: the theme default is near-black and this image's screens
+         * paint a black background, which made the bench overlay invisible.
+         */
+        lv_obj_set_style_text_color(stamp_label, lv_color_hex(0x9CA3AF), 0);
+        lv_obj_align(stamp_label, LV_ALIGN_TOP_RIGHT, -4, 4);
 
-    hit_button = lv_label_create(top);
-    lv_label_set_text(hit_button, "touch 0");
-    lv_obj_set_style_text_color(hit_button, lv_color_hex(0x9CA3AF), 0);
-    lv_obj_add_flag(hit_button, LV_OBJ_FLAG_CLICKABLE);
-    /* Generous hit pad so "did the click land" is never a target-size question;
-     * faint outline so the clickable extent is visible on the glass.
-     */
-    lv_obj_set_style_pad_all(hit_button, 20, 0);
-    lv_obj_set_style_border_width(hit_button, 1, 0);
-    lv_obj_set_style_border_color(hit_button, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(hit_button, LV_ALIGN_BOTTOM_MID, 0, -24);
-    lv_obj_add_event_cb(hit_button, hit_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_PRESS_LOST, NULL);
-    lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_SCROLL_BEGIN, NULL);
-    lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_GESTURE, NULL);
+        hit_button = lv_label_create(top);
+        lv_label_set_text(hit_button, "touch 0");
+        lv_obj_set_style_text_color(hit_button, lv_color_hex(0x9CA3AF), 0);
+        lv_obj_add_flag(hit_button, LV_OBJ_FLAG_CLICKABLE);
+        /* Generous hit pad so "did the click land" is never a target-size question;
+         * faint outline so the clickable extent is visible on the glass.
+         */
+        lv_obj_set_style_pad_all(hit_button, 20, 0);
+        lv_obj_set_style_border_width(hit_button, 1, 0);
+        lv_obj_set_style_border_color(hit_button, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(hit_button, LV_ALIGN_BOTTOM_MID, 0, -24);
+        lv_obj_add_event_cb(hit_button, hit_clicked, LV_EVENT_CLICKED, NULL);
+        lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_PRESS_LOST, NULL);
+        lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_SCROLL_BEGIN, NULL);
+        lv_obj_add_event_cb(hit_button, hit_event_probe, LV_EVENT_GESTURE, NULL);
+
+        lv_timer_create(anim_tick, 33, NULL);
+    }
 
     lv_timer_create(stamp_tick, 1000, NULL);
-    lv_timer_create(anim_tick, 33, NULL);
 
 #if DT_HAS_CHOSEN(zephyr_touch)
     {

@@ -371,6 +371,19 @@ static void print_bench(const struct shell *sh) {
                 b->cell[AMP_BENCH_PAT], (int)b->cell[AMP_BENCH_PAT_ERR]);
     shell_print(sh, "  shadow readback 0x%x — must be wire-order colour twice (red 0x00f800f8)",
                 b->cell[AMP_BENCH_PAT_RD]);
+    {
+        uint32_t res = b->cell[AMP_BENCH_ACT_RES];
+
+        if (res == 0U) {
+            shell_print(sh, "  actions: not run yet");
+        } else {
+            shell_print(
+                sh, "  actions 0x%x: layer %s pomo %s stats %s clock %s (%s) fail 0x%x", res,
+                (res & AMP_ACT_LAYER) ? "ok" : "FAIL", (res & AMP_ACT_POMO) ? "ok" : "FAIL",
+                (res & AMP_ACT_STATS) ? "ok" : "FAIL", (res & AMP_ACT_CLOCK) ? "ok" : "FAIL",
+                (res & AMP_ACT_DONE) ? "sequence ran" : "in progress", b->cell[AMP_BENCH_ACT_FAIL]);
+        }
+    }
 }
 
 /* Panel-desync diagnostic: the glass frozen while `crash` shows frames still

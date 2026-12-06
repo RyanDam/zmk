@@ -133,6 +133,18 @@
     21 /* shadow readback sample after fill: [31:16][15:0] two u16 —                             \
         * equals colour<<0|16 iff the bytes the push sends are the                                 \
         * bytes the paint wrote (exonerates PSRAM and the feed) */
+#define AMP_BENCH_ACT_RES                                                                          \
+    22 /* action-loop self-verify: bit0 layer flip, bit1 pomo flip,                                \
+        * bit2 stats cfg round trip, bit3 clock cfg round trip,                                    \
+        * bit7 sequence ran (action bit clear with bit7 set = it failed) */
+#define AMP_BENCH_ACT_FAIL                                                                         \
+    23 /* first failed assert: [31:24] step, [23:8] observed,                                      \
+        * [7:0] expected (0 until a failure) */
+#define AMP_ACT_LAYER 0x01U
+#define AMP_ACT_POMO 0x02U
+#define AMP_ACT_STATS 0x04U
+#define AMP_ACT_CLOCK 0x08U
+#define AMP_ACT_DONE 0x80U
 
 #ifndef _ASMLANGUAGE
 

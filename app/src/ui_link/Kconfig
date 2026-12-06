@@ -96,6 +96,20 @@ config ZMK_TAB1A_APPCPU_PSRAM_SIZE
 	  Room for one rotation frame + LVGL's draw buffers + LVGL's heap
 	  (307,200 + 30,720 + 307,200 B at the product's LVGL settings = 621 KiB).
 
+config ZMK_TAB1A_APPCPU_BENCH_STAMP
+	bool "Bench: stamp overlay, screen cycle, touch injection, action self-verify"
+	depends on ZMK_TAB1A_APPCPU_PSRAM_LINK
+	default n
+	help
+	  The active half of the UI-core bench: a stamp label and a bordered
+	  touch target on the glass, a phase machine that cycles screens, injects
+	  synthetic clicks through the bench indev, drives animation load and
+	  runs the action-loop self-verify. Off by default so a bench image is a
+	  real, touchable device; esp-port/bringup/tab1a-appcpu-bench-machine.conf
+	  turns it back on for measurement runs. The passive instruments (frame
+	  stats cells, panelrecover, benchpat polling, crash breadcrumb) do not
+	  depend on this.
+
 config ZMK_UI_SERVER_FAULT_RELAY
 	bool "Report UI image faults to the host core"
 	depends on ZMK_UI_REMOTE_SERVER
