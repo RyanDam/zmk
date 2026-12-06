@@ -59,11 +59,65 @@ struct amp_barrier_shm {
     volatile uint32_t skip;    /* PROCPU: core 1 unreachable       */
     volatile uint32_t armed;   /* APPCPU: the park ISR is connected */
     volatile uint32_t resync;  /* PROCPU: ops done, peer missed frames */
+    /* Park accounting (a19 G2): an op's cost is paid twice — core 0 cannot
+     * touch the bus, and core 1 cannot run XIP. Each side measures what only
+     * it can see, so the two totals are independent evidence, not one number
+     * read twice. Written by one core each; a shared word would race.
+     */
+    volatile uint32_t ticks_per_ms; /* PROCPU publishes, both cores' CCOUNT */
+    volatile uint32_t ops;          /* PROCPU: ops bracketed                */
+    volatile uint32_t op_ticks;     /* PROCPU: summed pause..resume spans   */
+    volatile uint32_t op_ticks_max; /* PROCPU: longest single op            */
+    volatile uint32_t parked_ticks; /* APPCPU: summed time core 1 could not */
+    volatile uint32_t parked_max;   /*         run XIP                      */
 };
+
+/* shm0 gives this block a 128 B slot; the probe block is a separate node. */
+_Static_assert(sizeof(struct amp_barrier_shm) <= 0x80, "barrier block overruns its shm0 slot");
 
 #define BARRIER ((struct amp_barrier_shm *)DT_REG_ADDR(BARRIER_NODE))
 
 static inline void memw(void) { __asm__ volatile("memw" ::: "memory"); }
+
+/* The core's own cycle counter: readable from IRAM with no call, which matters
+ * because these functions run with the flash cache about to go down.
+ */
+static inline uint32_t barrier_ticks(void) {
+    uint32_t v;
+
+    __asm__ volatile("rsr.ccount %0" : "=r"(v));
+    return v;
+}
+
+/* Either role may read the accounting: the host core prints it, and the UI core
+ * needs its own park figure to tell a PSRAM loss apart from a park. Guarded by
+ * the node rather than by a runtime test, because DT_REG_ADDR of a node the
+ * overlay never created is a compile error, not a null pointer.
+ */
+#if DT_NODE_HAS_STATUS(BARRIER_NODE, okay)
+bool zmk_ui_flash_barrier_stats(struct ui_flash_ops *out) {
+    struct amp_barrier_shm *b = BARRIER;
+    uint32_t per_ms = b->ticks_per_ms;
+
+    if (per_ms == 0) {
+        return false; /* no calibration published: the counters are meaningless */
+    }
+
+    out->ops = b->ops;
+    out->op_ms_total = b->op_ticks / per_ms;
+    out->op_ms_max = b->op_ticks_max / per_ms;
+    out->parked_ms_total = b->parked_ticks / per_ms;
+    out->parked_ms_max = b->parked_max / per_ms;
+    out->skip = b->skip != 0;
+
+    return true;
+}
+#else
+bool zmk_ui_flash_barrier_stats(struct ui_flash_ops *out) {
+    ARG_UNUSED(out);
+    return false;
+}
+#endif
 
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_SERVER) && DT_NODE_HAS_STATUS(BARRIER_NODE, okay)
 
@@ -75,11 +129,23 @@ static void IRAM_ATTR amp_barrier_isr(void *arg) {
     ARG_UNUSED(arg);
 
     WRITE_PERI_REG(SYSTEM_CPU_INTR_FROM_CPU_2_REG, 0); /* level source */
+    uint32_t t0 = barrier_ticks();
     BARRIER->ack = BARRIER->req;
     memw();
 
     while (BARRIER->release != BARRIER->ack) {
     }
+
+    /* Out of the park loop means the cache is back, so this core may touch
+     * arithmetic helpers again — but nothing before this point may.
+     */
+    uint32_t parked = barrier_ticks() - t0;
+
+    BARRIER->parked_ticks += parked;
+    if (parked > BARRIER->parked_max) {
+        BARRIER->parked_max = parked;
+    }
+    memw();
 }
 
 void zmk_ui_flash_barrier_install(void) {
@@ -116,6 +182,8 @@ void zmk_ui_flash_barrier_install(void) {
 /* Strong definitions for esp-port/patches/0013 (cache_utils.c): called
  * around every flash operation on the PROCPU, with the cache still up.
  */
+static uint32_t op_t0; /* one op at a time: s_flash_op_mutex serialises them */
+
 void IRAM_ATTR esp_amp_pause_appcpu(void) {
     struct amp_barrier_shm *b = BARRIER;
 
@@ -145,6 +213,8 @@ void IRAM_ATTR esp_amp_pause_appcpu(void) {
     memw();
     WRITE_PERI_REG(SYSTEM_CPU_INTR_FROM_CPU_2_REG, SYSTEM_CPU_INTR_FROM_CPU_2);
 
+    op_t0 = barrier_ticks();
+
     for (int i = 0; i < 1000; i++) {
         if (b->ack == t) {
             return;
@@ -163,6 +233,15 @@ void IRAM_ATTR esp_amp_resume_appcpu(void) {
     if (b->skip != 0) {
         return;
     }
+
+    uint32_t span = barrier_ticks() - op_t0;
+
+    b->ops++;
+    b->op_ticks += span;
+    if (span > b->op_ticks_max) {
+        b->op_ticks_max = span;
+    }
+    memw();
 
     b->release = b->req;
     memw();
@@ -201,6 +280,17 @@ static int amp_barrier_client_init(void) {
     BARRIER->ack = 0;
     BARRIER->release = 0;
     BARRIER->resync = 0;
+    BARRIER->ops = 0;
+    BARRIER->op_ticks = 0;
+    BARRIER->op_ticks_max = 0;
+    BARRIER->parked_ticks = 0;
+    BARRIER->parked_max = 0;
+
+    /* CCOUNT counts CPU clocks, not the Zephyr ticker, so the divisor is read
+     * from the ROM rather than derived from CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC.
+     */
+    BARRIER->ticks_per_ms = esp_rom_get_cpu_ticks_per_us() * 1000u;
+    memw();
 
     return 0;
 }

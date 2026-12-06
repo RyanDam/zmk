@@ -17,6 +17,19 @@
 
 #define AMP_CRUMB_SLOT_SIZE 0x80
 
+/* Which slot the image running this code owns: each records in its own so neither core
+ * overwrites the other's death record. Defined here rather than per file because the assembly
+ * hook and every C reader must agree — a core that reports on the other core's slot reads
+ * silence and calls it a hang.
+ */
+#ifdef CONFIG_SOC_ESP32S3_APPCPU
+#define AMP_CRUMB_SLOT 1
+#else
+#define AMP_CRUMB_SLOT 0
+#endif
+
+#define AMP_CRUMB_SLOT_ADDR (AMP_CRUMB_BASE + AMP_CRUMB_SLOT * AMP_CRUMB_SLOT_SIZE)
+
 #define AMP_CRUMB_OFF_MAGIC 0x00
 #define AMP_CRUMB_OFF_SEQ 0x04
 #define AMP_CRUMB_OFF_CAUSE 0x08
@@ -50,6 +63,36 @@
  * the core got to C, so whatever it died of was not (only) the vector path.
  */
 #define AMP_CRUMB_WHY_RELAY 0x5a1b0002
+
+/*
+ * Progress cells: the UI core reporting on itself while it is still running. They exist
+ * because that core has no console on this board (its uart0 leg is dead) and the ROM's
+ * printf blocks there, so without them there is no way to tell "rendering" from "booted
+ * and silent" short of looking at the glass. `spare` is used deliberately: a crash record
+ * writes the fields above it and never these, so the report survives the fault someone is
+ * watching for.
+ *
+ * The host clears the UI core's slot before releasing that core, so a magic here is
+ * evidence about the current boot.
+ */
+#define AMP_PROGRESS_MAGIC 0x5a1b1100
+
+#define AMP_SPARE_PROGRESS 0   /* AMP_PROGRESS_MAGIC once the UI core's check has run */
+#define AMP_SPARE_REPORTS 1    /* reports since init: proves its work loop runs */
+#define AMP_SPARE_LV_TICK 2    /* lv_tick_get(): advancing means LVGL's OS layer is live */
+#define AMP_SPARE_DISP 3       /* 1 when a display device exists */
+#define AMP_SPARE_CHILDREN 4   /* widgets on the active screen: the UI tree was built */
+#define AMP_SPARE_SLICE_USED 5 /* bytes of the PSRAM slice this image's buffers occupy */
+#define AMP_SPARE_DEV_READY 6  /* 1 when the chosen display device is ready */
+#define AMP_SPARE_DEV_INIT 7   /* that device's init result, as a positive errno (0 = ok) */
+#define AMP_SPARE_TRACE 8      /* panel driver's last frame: [stage|mode|cmd|errno] */
+#define AMP_SPARE_FLUSHES 9    /* LV_EVENT_FLUSH_FINISH: a frame reached the panel driver */
+#define AMP_SPARE_INJECT 10    /* touch-injection test: 100 = both injected clicks landed */
+#define AMP_SPARE_INDEV_PX 11  /* the pointer indev's current point x (LVGL read it) */
+#define AMP_SPARE_CYCLE 12     /* screen cycle: (screen index << 8) | screens registered */
+#define AMP_SPARE_PRESSES 13   /* touch-downs seen on this core's input bus */
+#define AMP_SPARE_TOUCH_EV 14  /* input events this core has broadcast (touches) */
+#define AMP_SPARE_INDEV_DIAG 15 /* pointer indevs: [31]=first cb is bench, [15:12]=count, [11:0]=events (capped) */
 
 #ifndef _ASMLANGUAGE
 

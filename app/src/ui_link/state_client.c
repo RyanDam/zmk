@@ -62,8 +62,7 @@ static void publish_keymap_layers(void) {
             struct ui_d_keymap *m = (struct ui_d_keymap *)buf;
 
             m->layer = l;
-            m->origin = first;
-            m->first_pos = 0;
+            m->first_pos = first;
             m->count = count;
             m->ready = 0;
 

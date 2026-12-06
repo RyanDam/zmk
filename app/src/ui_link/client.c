@@ -241,10 +241,31 @@ static int cmd_ready(const struct shell *shell, size_t argc, void **argv) {
     return 0;
 }
 
+static int cmd_park(const struct shell *shell, size_t argc, void **argv) {
+    struct ui_flash_ops f;
+
+    if (!zmk_ui_flash_barrier_stats(&f)) {
+        shell_warn(shell, "no flash barrier in this build");
+        return -ENOTSUP;
+    }
+
+    shell_print(shell, "ops %u: bus busy %u ms total, %u ms worst", f.ops, f.op_ms_total,
+                f.op_ms_max);
+    shell_print(shell, "             ui core parked %u ms total, %u ms worst", f.parked_ms_total,
+                f.parked_ms_max);
+    if (f.skip) {
+        shell_warn(shell, "core 1 stopped answering the barrier: flash ops are unprotected");
+    }
+
+    return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(
     ui_link_cmds, SHELL_CMD_ARG(status, NULL, "UI bus state and counters", cmd_status, 1, 0),
     SHELL_CMD_ARG(restart, NULL, "Reload and reboot the UI image", cmd_restart, 1, 0),
-    SHELL_CMD_ARG(ready, NULL, "Re-publish all UI state", cmd_ready, 1, 0), SHELL_SUBCMD_SET_END);
+    SHELL_CMD_ARG(ready, NULL, "Re-publish all UI state", cmd_ready, 1, 0),
+    SHELL_CMD_ARG(park, NULL, "Cost of PROCPU flash ops, per core", cmd_park, 1, 0),
+    SHELL_SUBCMD_SET_END);
 
 SHELL_CMD_REGISTER(ui, &ui_link_cmds, "UI bus (a19) controls", NULL);
 

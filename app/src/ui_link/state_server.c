@@ -18,6 +18,7 @@
 #include "transport.h"
 #include <zmk/ui_state_remote.h>
 #include <zmk/keymap.h>
+#include <zmk/matrix.h> /* ZMK_KEYMAP_LEN: the mirror's geometry */
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
 
@@ -25,8 +26,22 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE)
 
+/*
+ * The mirror is dimensioned by the keymap THIS image compiles, not by the wire
+ * maxima: both images build the same shield, so ZMK_KEYMAP_LEN and
+ * ZMK_KEYMAP_LAYERS_LEN agree with what the client walks when it publishes, and
+ * the tile arrays stay a render view rather than a worst-case wire capture
+ * buffer. The maxima still guard the format (see protocol.h), and a keymap
+ * bigger than the format is a build error rather than silently dropped tiles.
+ */
+BUILD_ASSERT(ZMK_KEYMAP_LEN >= 1 && ZMK_KEYMAP_LEN <= UI_KEYMAP_MAX_POS);
+BUILD_ASSERT(ZMK_KEYMAP_LAYERS_LEN >= 1 && ZMK_KEYMAP_LAYERS_LEN <= UI_KEYMAP_MAX_LAYERS);
+
+#define KEYMAP_MIRROR_POS ZMK_KEYMAP_LEN
+#define KEYMAP_MIRROR_LAYERS ZMK_KEYMAP_LAYERS_LEN
+
 struct ui_keymap_state {
-    struct ui_keymap_tile tiles[UI_KEYMAP_MAX_LAYERS][UI_KEYMAP_MAX_POS];
+    struct ui_keymap_tile tiles[KEYMAP_MIRROR_LAYERS][KEYMAP_MIRROR_POS];
     uint8_t layers;
     uint8_t ready; /* a full snapshot has been committed */
 };
@@ -82,7 +97,7 @@ static uint8_t assets_generation;
 bool zmk_ui_remote_keymap_ready(void) { return keymap.ready != 0; }
 
 const struct ui_keymap_tile *zmk_ui_remote_keymap_tile(uint8_t layer, uint8_t pos) {
-    if (layer >= UI_KEYMAP_MAX_LAYERS || pos >= UI_KEYMAP_MAX_POS) {
+    if (layer >= KEYMAP_MIRROR_LAYERS || pos >= KEYMAP_MIRROR_POS) {
         return NULL;
     }
     return &keymap.tiles[layer][pos];
@@ -203,10 +218,10 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
             keymap.ready = 1;
             break;
         }
-        if (m->layer >= UI_KEYMAP_MAX_LAYERS) {
+        if (m->layer >= KEYMAP_MIRROR_LAYERS) {
             return true;
         }
-        if ((uint16_t)m->first_pos + m->count > UI_KEYMAP_MAX_POS ||
+        if ((uint16_t)m->first_pos + m->count > KEYMAP_MIRROR_POS ||
             len < offsetof(struct ui_d_keymap, tiles) + m->count * sizeof(struct ui_keymap_tile)) {
             return true;
         }

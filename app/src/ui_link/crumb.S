@@ -26,15 +26,9 @@
 	/* Each image records in its own slot so neither core overwrites the
 	 * other's death record.
 	 */
-#ifdef CONFIG_SOC_ESP32S3_APPCPU
-#define AMP_CRUMB_SLOT 1
-#else
-#define AMP_CRUMB_SLOT 0
-#endif
-
 	.global xtensa_triple_fault_breadcrumb
 xtensa_triple_fault_breadcrumb:
-	movi a4, AMP_CRUMB_BASE + AMP_CRUMB_SLOT * AMP_CRUMB_SLOT_SIZE
+	movi a4, AMP_CRUMB_SLOT_ADDR
 
 	/* Save the window contents before using a2/a3, and a0 without consuming
 	 * it: it is still the return address.

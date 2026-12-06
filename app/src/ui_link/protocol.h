@@ -92,8 +92,17 @@ struct ui_d_layer {
  * Keymap replication as a render view, not raw bindings: the client
  * (which owns the real keymap) pre-formats each tile label exactly the
  * way keymap_screen.c would, so the server needs no behavior-device
- * knowledge. One message carries UI_KEYMAP_TILE_CAP tiles of one layer
- * starting at `first_pos`; a final ready=1 message commits the frame.
+ * knowledge. One message carries up to UI_KEYMAP_TILE_CAP tiles of one
+ * layer, covering keymap positions [first_pos, first_pos + count); a final
+ * ready=1 message commits the frame.
+ *
+ * UI_KEYMAP_MAX_* bound the WIRE FORMAT, not any image's allocation: a chunk
+ * header field is a uint8_t and a server's tile array must be dimensioned by
+ * something fixed. The server dimensions its mirror from the keymap it
+ * compiles (state_server.c) and validates incoming indices against that, so
+ * a board with a small keymap does not pay for the largest keymap the format
+ * can describe — and a bounds check can never pass against a size bigger than
+ * the array it guards.
  */
 #define UI_KEYMAP_MAX_POS 32U
 #define UI_KEYMAP_MAX_LAYERS 16U
@@ -107,11 +116,10 @@ struct ui_keymap_tile {
 } __packed;
 
 struct ui_d_keymap {
-    uint8_t layer;  /* layer INDEX; 0xFF = commit */
-    uint8_t origin; /* tile 0 of this chunk maps to keymap position `origin` */
-    uint8_t first_pos;
-    uint8_t count;
-    uint8_t ready; /* 1 = snapshot complete, redraw */
+    uint8_t layer;     /* layer INDEX; 0xFF = commit */
+    uint8_t first_pos; /* keymap position of tiles[0]; tiles[] is a contiguous run */
+    uint8_t count;     /* tiles in this message, <= UI_KEYMAP_TILE_CAP */
+    uint8_t ready;     /* 1 = snapshot complete, redraw */
     struct ui_keymap_tile tiles[];
 } __packed;
 

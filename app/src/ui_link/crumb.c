@@ -288,6 +288,55 @@ static void print_stage(const struct shell *sh) {
     }
 }
 
+/* The UI core's own report. Written by appcpu_psram.c; see the cell layout in
+ * crumb_shm.h for why this is shared memory and not a log line.
+ */
+static void print_progress(const struct shell *sh, const volatile struct amp_crumb *c) {
+    if (c->spare[AMP_SPARE_PROGRESS] != AMP_PROGRESS_MAGIC) {
+        shell_print(sh, "core 1 progress: not reported (its check never ran)");
+        return;
+    }
+
+    shell_print(sh, "core 1 progress: report %u, lvgl tick %u, display %s, screen children %u",
+                c->spare[AMP_SPARE_REPORTS], c->spare[AMP_SPARE_LV_TICK],
+                c->spare[AMP_SPARE_DISP] != 0U ? "yes" : "none", c->spare[AMP_SPARE_CHILDREN]);
+    shell_print(sh, "  flushes to the panel: %u", c->spare[AMP_SPARE_FLUSHES]);
+    shell_print(sh,
+                "  screen cycle: last stop %u of %u | screens visited %02x, registry order ok %02x "
+                "(clock,pomodoro,stats,keymap)",
+                c->spare[AMP_SPARE_CYCLE] >> 8, c->spare[AMP_SPARE_CYCLE] & 0xFFU,
+                c->spare[AMP_SPARE_INDEV_PX] & 0xFU, (c->spare[AMP_SPARE_INDEV_PX] >> 8) & 0xFU);
+    {
+        uint32_t inj = c->spare[AMP_SPARE_INJECT];
+
+        if (inj == 0U) {
+            shell_print(sh, "  touch injection: pending");
+        } else if ((inj & 0xF00U) == 0x100U) {
+            shell_print(sh, "  touch injection: %u of 2 injected clicks reached the widget%s",
+                        inj & 0xFFU, (inj & 0xFFU) == 2U ? "" : " — FAILED");
+        } else {
+            shell_print(sh, "  touch injection: bad verdict 0x%03x", inj);
+        }
+    }
+    shell_print(sh, "  inject window: label PRESSED %u RELEASED %u, polls pressed %u",
+                (c->spare[AMP_SPARE_TOUCH_EV] >> 22) & 0x3FFU,
+                (c->spare[AMP_SPARE_TOUCH_EV] >> 12) & 0x3FFU,
+                c->spare[AMP_SPARE_TOUCH_EV] & 0xFFFU);
+    shell_print(sh, "  pointer indevs: %u, first is bench: %s, read_cb polls %u",
+                (c->spare[AMP_SPARE_INDEV_DIAG] >> 12) & 0xFU,
+                (c->spare[AMP_SPARE_INDEV_DIAG] & (1U << 24)) != 0U ? "yes" : "NO",
+                c->spare[AMP_SPARE_INDEV_DIAG] & 0xFFFU);
+    shell_print(sh, "  panel frame trace [stage|mode|cmd|errno]: 0x%08lx",
+                (unsigned long)c->spare[AMP_SPARE_TRACE]);
+    shell_print(sh, "  render buffers: %u B of the PSRAM slice", c->spare[AMP_SPARE_SLICE_USED]);
+    shell_print(sh, "  display device: %s",
+                c->spare[AMP_SPARE_DEV_READY] != 0U ? "ready" : "NOT ready");
+    shell_print(sh,
+                "  hit label event bitmap: 0x%x (PRESSED 1 RELEASED 2 CLICKED 4 LOST 8 SCROLL 16 "
+                "GESTURE 32)",
+                c->spare[AMP_SPARE_DEV_INIT]);
+}
+
 static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     const volatile struct amp_crumb *crumbs = (const volatile struct amp_crumb *)AMP_CRUMB_BASE;
 
@@ -297,6 +346,7 @@ static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     print_crumb(sh, "core 0", &crumbs[0]);
     print_crumb(sh, "core 1 (UI)", &crumbs[1]);
     print_stage(sh);
+    print_progress(sh, &crumbs[1]);
 
     return 0;
 }
