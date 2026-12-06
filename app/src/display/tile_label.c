@@ -99,7 +99,11 @@ void zmk_display_binding_label(uint32_t position, zmk_keymap_layer_id_t layer, c
     const char *fmt = zmk_ui_key_dev_label(b->behavior_dev, &fmt_param);
 
     if (fmt != NULL) {
+        /* Icons in these strings are FontAwesome codepoints: barlow_24 chains
+         * lv_font_tab1a_icons_24 as its fallback, so they render on the tiles.
+         */
         snprintk(out, n, fmt, (unsigned int)b->param1);
+        return;
     }
     snprintk(out, n, "%.*s", (int)(n - 1), b->behavior_dev);
 }

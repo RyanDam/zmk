@@ -67,10 +67,14 @@ BUILD_ASSERT(ZMK_PHYS_ROW + ZMK_VKEY_CELLS == ZMK_KEYMAP_LEN,
     ((ZMK_GRID_SCREEN_W -                                     \
       (ZMK_VKEY_COLS * TILE_W + (ZMK_VKEY_COLS - 1) * TILE_GAP)) / 2)
 #define GRID_Y ZMK_GRID_UNIT /* keys to the top (owner pass 5)    */
-#define BAND_H (ZMK_GRID_UNIT * 7) /* indicator band height        */
 #define GRID_BOT (GRID_Y + ZMK_VKEY_ROWS * TILE_H + (ZMK_VKEY_ROWS - 1) * TILE_GAP)
-BUILD_ASSERT(GRID_BOT + ZMK_GRID_UNIT + BAND_H <= ZMK_GRID_SCREEN_H,
-             "grid + indicator band must fit the screen");
+/* Indicator band = the whole strip under the grid. It is invisible, but it is
+ * the region the pips' click padding may spread into: lv_indev_search_obj only
+ * looks at children for a point inside the PARENT's own box, so pad reaching
+ * past dots_row would be dead glass.
+ */
+#define BAND_H (ZMK_GRID_SCREEN_H - GRID_BOT)
+BUILD_ASSERT(BAND_H >= ZMK_GRID_UNIT * 4, "indicator band must hold a pip and its click pad");
 
 static lv_obj_t *screen_root;
 static lv_obj_t *tiles[ZMK_VKEY_CELLS];
@@ -204,8 +208,9 @@ static void dots_rebuild(unsigned int count) {
         lv_obj_add_style(dot, zmk_display_style(ZMK_STYLE_LAYER_DOT), 0);
         /* Each pip is a key-sized button: tap pip n -> layer n. */
         lv_obj_add_flag(dot, LV_OBJ_FLAG_CLICKABLE);
-        /* Invisible +24 px padding makes the hit box ~96x68: adjacent zones
-         * butt up exactly and it spans grid bottom to screen edge. */
+        /* Invisible +24 px padding makes the hit box 96x68: adjacent zones butt
+         * up exactly and cover the band edge to edge — reachable only because
+         * BAND_H/dots_row keep that pad inside the row's own box. */
         lv_obj_set_ext_click_area(dot, TILE_GAP * 3);
         lv_obj_add_event_cb(dot, pip_event_cb, LV_EVENT_ALL, (void *)(uintptr_t)i);
 
@@ -393,14 +398,17 @@ static lv_obj_t *keymap_page_create(lv_obj_t *parent) {
     lv_obj_t *band = lv_obj_create(screen_root);
 
     lv_obj_remove_style_all(band);
-    lv_obj_set_size(band, ZMK_VKEY_COLS * TILE_W + (ZMK_VKEY_COLS - 1) * TILE_GAP, BAND_H);
+    lv_obj_set_size(band, ZMK_GRID_SCREEN_W, BAND_H);
     lv_obj_align(band, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(band, LV_OBJ_FLAG_SCROLLABLE); /* see zmk_ui_flex */
 
     dots_row = zmk_ui_flex(band, LV_FLEX_FLOW_ROW, TILE_GAP * 6);
     lv_obj_remove_flag(dots_row, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_center(dots_row);
+    /* The row fills the band and flex centres the group: a content-sized row
+     * would clip the outer pips' click pad (see BAND_H).
+     */
+    lv_obj_set_size(dots_row, lv_pct(100), lv_pct(100));
 
     for (unsigned int pos = 0; pos < ZMK_VKEY_CELLS; pos++) {
         unsigned int row = pos / ZMK_VKEY_COLS;
