@@ -1,0 +1,40 @@
+/*
+ * a19 stage 2 (tab1a-amp-ui) ONLY — host image: turn off the controllers the UI
+ * core owns.
+ *
+ * The UI image drives the panel (spi2/MSPI), the touch (i2c0) and the backlight
+ * (ledc0). On ESP32-S3 an interrupt source is routed per-CPU, and both images'
+ * controller drivers `esp_intr_alloc` the same source into their own matrix row
+ * — whichever ISR runs first reads-and-clears the one shared status register,
+ * so an event for a core-1 transfer can be consumed by core 0's ISR (bench-
+ * proven for spi2: the panel's init returned -ETIMEDOUT on core 1 until MSPI
+ * ran in poll mode; i2c0 was about to bite touch the same way).
+ *
+ * Disabling the node keeps the host from initializing the controller at all:
+ * no register programming from core 0, and no ISR attached to core 0's row.
+ * The host uses none of these — its display stack is off (tab1a-amp-procpu.conf),
+ * the touch driver is not compiled into it, and PWM has no consumer there — so
+ * this removes only cross-image interference.
+ *
+ * NOT used by the stage-1 shapes (tab1a-amp, tab1a-amp-probe): core 1 there has
+ * no drivers, so the host still owns everything; and never in the product
+ * single-image build, where core 0 legitimately owns all of this.
+ */
+
+/* BISECTION 2026-12-05: `spi2` stays owned by the host here — disabling it coincided
+ * with the glass going deaf (no image survives that was drawn by the current image,
+ * while flush counters kept advancing), and with poll mode on core 1 the host's SPI2
+ * init is harmless: the UI image never arms the SPI2 interrupt, so there is no event
+ * for core 0 to steal. i2c0/ledc0 stay disabled because the touch's I2C *transactions*
+ * ARE interrupt-completed on core 1, and the host stealing that was the proven touch
+ * failure. Re-enable spi2 only together with repairing the intc core-id indexing
+ * (findings §"Why interrupt mode timed out"), i.e. when interrupt mode returns.
+ */
+
+&i2c0 {
+	status = "disabled";
+};
+
+&ledc0 {
+	status = "disabled";
+};

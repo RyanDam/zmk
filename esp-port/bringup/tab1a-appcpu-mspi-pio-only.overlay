@@ -1,0 +1,32 @@
+/*
+ * a19 bench fragment — UI image: run the panel WITHOUT GDMA.
+ *
+ * The mspi driver routes every data phase through GDMA whenever the node has
+ * `dma-enabled` (`bool dma = config->dma_enabled` in transfer(), mspi_esp32.c:799) —
+ * xfer_mode only validates, it does not select. GDMA then cannot read the UI
+ * image's PSRAM frame buffers (dma_reachable says no: CONFIG_MSPI_ESP32_PSRAM_DMA
+ * depends on the host-owned CONFIG_ESP_SPIRAM), so the driver tried to bounce
+ * every 300 KB frame through an internal-RAM k_aligned_alloc the 60 KB image
+ * cannot serve: ENOMEM, zero pixels ever sent. That made the first PIO attempt
+ * (this overlay WITHOUT AXS15231B_FORCE_PIO) equally vacuous: the driver still
+ * requested MSPI_DMA and xfer_validate refused it (-ENOTSUP) before the glass
+ * saw anything. "All noise" from those builds was never-tested, not a verdict.
+ *
+ * This fragment must therefore always be paired with
+ * tab1a-appcpu-axs-force-pio.conf: no `dma-enabled` in the tree (data registers,
+ * 64-byte FIFO-fed pieces, CS held across them) AND the driver requesting
+ * MSPI_PIO. GDMA leaves the picture entirely.
+ *
+ * Clock note from an earlier stack (kept for margin): a 1 MHz setpoint also made
+ * any per-image clock-bookkeeping error moot while the diagnosis ran.
+ */
+
+&spi2 {
+	/delete-property/ dma-enabled;
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+};
+
+/* Clock stays at the node's 40 MHz: the CPU-fed FIFO moves ~5 MB/s at quad
+ * 1-1-4, and a 1 MHz setpoint (kept during the diagnosis) makes every frame
+ * a multi-second walk. */

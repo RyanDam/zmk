@@ -35,7 +35,7 @@
 	};
 
 	/* a19 flash-op barrier control block (app/src/ui_link/flash_barrier.c):
-	 * a 128 B slot at the base of shm0 (barrier + P0.5 probe block), uncached internal SRAM shared by
+	 * a 128 B slot at the base of shm0, uncached internal SRAM shared by
 	 * both images. mbox0's ipc region is ipmmem0 (0x3fce5000 + 0x400),
 	 * so shm0 itself is otherwise unused.
 	 */
@@ -70,5 +70,14 @@
 	amp_link: amp-link@3fce5640 {
 		compatible = "mmio-sram";
 		reg = <0x3fce5640 0x60>;
+	};
+
+	/* a19 P0.5 PSRAM-on-core-1 probe (app/src/ui_link/psram_probe.c): its own
+	 * slot rather than a slice of the barrier block, so the two instruments
+	 * cannot grow into each other.
+	 */
+	amp_probe: amp-probe@3fce5700 {
+		compatible = "mmio-sram";
+		reg = <0x3fce5700 0x80>;
 	};
 };

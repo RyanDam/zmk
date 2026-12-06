@@ -1,0 +1,192 @@
+diff --git a/drivers/flash/flash_esp32.c b/drivers/flash/flash_esp32.c
+index cab7664a74..28bc22ed0c 100644
+--- a/drivers/flash/flash_esp32.c
++++ b/drivers/flash/flash_esp32.c
+@@ -367,6 +367,121 @@ static bool flash_esp32_is_aligned(off_t address, void *buffer, size_t length)
+ }
+ #endif
+ 
++/* A read of a range the flash MMU already maps is a load, not an MSPI command:
++ * it needs neither the cache suspend nor the peer-core park, which is what
++ * every other read here pays. Partitions opt in with the `read-window`
++ * property, and the mappings are made from this driver's init only:
++ * `esp_mmu_map()` edits the MMU table with the caches frozen, so it must run
++ * while no second core is live on the image. That is why there is no run-time
++ * map API here at all, and why an image whose core must not touch the MMU table
++ * (an AMP APPCPU image) simply has no partition flagging the property: the
++ * table below is what it is, made at init, and nothing else maps.
++ */
++#if defined(CONFIG_MMU_PAGE_SIZE) && !defined(CONFIG_MCUBOOT)
++
++#include <esp_mmu_map.h>
++
++struct flash_read_window {
++	const uint8_t *base; /* NULL when unmapped: reads there use the MSPI path */
++	off_t off;
++	size_t len;
++};
++
++static const struct {
++	off_t off; /* negative for a partition that took no read window */
++	size_t len;
++} read_window_req[] = {
++/* clang-format off */
++#define READ_WINDOW_REQ(node_id)                                                                      \
++	{                                                                                             \
++		.off = COND_CODE_1(DT_NODE_HAS_PROP(node_id, read_window),                            \
++				   (DT_REG_ADDR(node_id)), (-1)),                                     \
++		.len = COND_CODE_1(DT_NODE_HAS_PROP(node_id, read_window),                            \
++				   (DT_REG_SIZE(node_id)), (0)),                                      \
++	},
++	/* clang-format on */
++	DT_FOREACH_CHILD_STATUS_OKAY(DT_CHILD(SOC_NV_FLASH_NODE, partitions), READ_WINDOW_REQ)
++#undef READ_WINDOW_REQ
++};
++
++static struct flash_read_window read_windows[ARRAY_SIZE(read_window_req)];
++static size_t read_windows_mapped;
++
++static void flash_esp32_read_windows_map(const struct device *dev)
++{
++	for (size_t i = 0; i < ARRAY_SIZE(read_window_req); i++) {
++		off_t start;
++		off_t end;
++		size_t len;
++		void *va = NULL;
++		int err;
++
++		if (read_window_req[i].off < 0) {
++			continue;
++		}
++
++		start = ROUND_DOWN(read_window_req[i].off, CONFIG_MMU_PAGE_SIZE);
++		end = ROUND_UP(read_window_req[i].off + read_window_req[i].len,
++			       CONFIG_MMU_PAGE_SIZE);
++		len = end - start;
++
++		err = esp_mmu_map(start, len, MMU_TARGET_FLASH0,
++				  MMU_MEM_CAP_READ | MMU_MEM_CAP_32BIT | MMU_MEM_CAP_8BIT, 0, &va);
++		if (err != ESP_OK || va == NULL) {
++			LOG_WRN("no read window at 0x%lx (%d): reads there keep suspending the "
++				"cache",
++				(unsigned long)read_window_req[i].off, err);
++			continue;
++		}
++
++		read_windows[i].base = (const uint8_t *)va + (read_window_req[i].off - start);
++		read_windows[i].off = read_window_req[i].off;
++		read_windows[i].len = read_window_req[i].len;
++		read_windows_mapped++;
++	}
++
++	LOG_INF("%zu flash read window(s) mapped", read_windows_mapped);
++
++	ARG_UNUSED(dev);
++}
++
++static bool flash_esp32_read_window(off_t address, void *buffer, size_t length)
++{
++	/* Encrypted flash is only correct through the ROM's decrypting read. */
++	if (read_windows_mapped == 0U || esp_efuse_is_flash_encryption_enabled()) {
++		return false;
++	}
++
++	for (size_t i = 0; i < ARRAY_SIZE(read_windows); i++) {
++		const struct flash_read_window *w = &read_windows[i];
++
++		if (w->base == NULL || address < w->off ||
++		    (size_t)(address - w->off) + length > w->len) {
++			continue;
++		}
++
++		memcpy(buffer, w->base + (address - w->off), length);
++		return true;
++	}
++
++	return false;
++}
++#else
++static inline void flash_esp32_read_windows_map(const struct device *dev)
++{
++	ARG_UNUSED(dev);
++}
++
++static inline bool flash_esp32_read_window(off_t address, void *buffer, size_t length)
++{
++	ARG_UNUSED(address);
++	ARG_UNUSED(buffer);
++	ARG_UNUSED(length);
++
++	return false;
++}
++#endif
++
+ static int flash_esp32_read(const struct device *dev, off_t address, void *buffer, size_t length)
+ {
+ 	int ret = 0;
+@@ -423,8 +538,14 @@ static int flash_esp32_read(const struct device *dev, off_t address, void *buffe
+ 		}
+ 	}
+ #else
++	/* The window lives under the same lock as the MSPI path: a flash op on
++	 * this core leaves the cache suspended, and a load from a mapped range
++	 * must not be able to run beside one.
++	 */
+ 	flash_esp32_sem_take(dev);
+-	ret = flash_esp32_read_check_enc(address, buffer, length);
++	if (!flash_esp32_read_window(address, buffer, length)) {
++		ret = flash_esp32_read_check_enc(address, buffer, length);
++	}
+ 	flash_esp32_sem_give(dev);
+ #endif /* CONFIG_MCUBOOT */
+ 
+@@ -724,6 +845,8 @@ static int flash_esp32_init(const struct device *dev)
+ 	esp_flash_app_init();
+ #endif
+ 
++	flash_esp32_read_windows_map(dev);
++
+ #ifdef CONFIG_MULTITHREADING
+ 	struct flash_esp32_dev_data *const data = dev->data;
+ 
+diff --git a/dts/bindings/mtd/fixed-partitions.yaml b/dts/bindings/mtd/fixed-partitions.yaml
+index a99ec70128..cf2c788032 100644
+--- a/dts/bindings/mtd/fixed-partitions.yaml
++++ b/dts/bindings/mtd/fixed-partitions.yaml
+@@ -51,6 +51,15 @@ child-binding:
+     read-only:
+       type: boolean
+       description: set this property if the partition is read-only
++    read-window:
++      type: boolean
++      description: |
++        Set this property on a partition whose contents the flash driver should
++        keep mapped in the flash cache, so reads of it are served as loads
++        instead of through the controller's command path. The mapping is made
++        once, at driver init, and never edited at run time. Only drivers that
++        document it act on the property (espressif,esp32-flash-controller on the
++        parts with a flash MMU); elsewhere it is inert.
+     reg:
+       type: array
+       description: |
+diff --git a/dts/bindings/mtd/zephyr,mapped-partition.yaml b/dts/bindings/mtd/zephyr,mapped-partition.yaml
+index eb7f351a7c..f101a7783c 100644
+--- a/dts/bindings/mtd/zephyr,mapped-partition.yaml
++++ b/dts/bindings/mtd/zephyr,mapped-partition.yaml
+@@ -34,6 +34,16 @@ properties:
+     type: boolean
+     description: Set this property if the partition is read-only
+ 
++  read-window:
++    type: boolean
++    description: |
++      Set this property on a partition whose contents the flash driver should
++      keep mapped in the flash cache, so reads of it are served as loads instead
++      of through the controller's command path. The mapping is made once, at
++      driver init, and never edited at run time. Only drivers that document it
++      act on the property (espressif,esp32-flash-controller on the parts with a
++      flash MMU); elsewhere it is inert.
++
+   reg:
+     type: array
+     required: true

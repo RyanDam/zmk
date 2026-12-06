@@ -22,6 +22,7 @@ lines), not here.
 
   tab1a-usj-bootlog.py                     # listen for a while
   tab1a-usj-bootlog.py -w 6 -s crash -s "ui status"
+  tab1a-usj-bootlog.py -t 60 -s 8:ui_psram -s 20:"ui_psram f" -s 40:crash
   tab1a-usj-bootlog.py -t 30 --mark        # annotate every gap in the stream
 """
 
@@ -120,7 +121,9 @@ def main():
     ap.add_argument("-t", "--timeout", type=float, default=20.0,
                     help="overall time budget")
     ap.add_argument("-s", "--send", action="append", default=[],
-                    help="shell command to run (repeatable)")
+                    help="shell command to run (repeatable); prefix with SECONDS: to send "
+                         "it that long after the first console byte, so one run can drive "
+                         "a staged bench sequence (-s 8:ui_psram -s 30:'ui_psram f')")
     ap.add_argument("--at", type=float, default=6.0,
                     help="seconds after the first console byte before sending")
     ap.add_argument("--mark", action="store_true",
@@ -130,10 +133,23 @@ def main():
                          "booted and silent (commands are sent after the first byte)")
     args = ap.parse_args()
 
+    # A staged run needs per-command timing: the P0.5 probe answers on a 2 s work
+    # cycle, so a single burst cannot drive it. `SECONDS:` gives each command its
+    # own delay; without the prefix the old fire-once-after---at behaviour stands.
+    scheduled = []
+    for cmd in args.send:
+        m = re.match(r"^(\d+(?:\.\d+)?):(.*)$", cmd)
+        if m:
+            scheduled.append((float(m.group(1)), m.group(2)))
+        else:
+            scheduled.append((args.at, cmd))
+    scheduled.sort(key=lambda item: item[0])
+
     deadline = time.time() + args.timeout
     fds = {}
     got_any = False
-    sent = False
+    first_byte = None
+    pending = scheduled[:]
     node = None
 
     while time.time() < deadline:
@@ -164,15 +180,20 @@ def main():
             del fds[fd]
             node = None
 
-        if not sent and got_any and time.time() > deadline - args.timeout + args.at:
-            sent = True
-            for fd in list(fds):
-                try:
-                    for cmd in args.send:
+        if got_any and first_byte is None:
+            first_byte = time.time()
+
+        if first_byte is not None and fds:
+            due = [item for item in pending if first_byte + item[0] <= time.time()]
+            for _, cmd in due:
+                pending.remove((_, cmd))
+                for fd in list(fds):
+                    try:
                         os.write(fd, (cmd + "\r\n").encode())
-                        time.sleep(0.4)
-                except OSError:
-                    pass
+                    except OSError:
+                        pass
+                time.sleep(0.4)
+                break  # re-entered next loop iteration; one command per 0.4 s
 
     for fd in fds:
         os.close(fd)

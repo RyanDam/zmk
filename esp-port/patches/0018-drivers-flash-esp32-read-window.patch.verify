@@ -1,0 +1,11 @@
+# Post-image probe for 0018-drivers-flash-esp32-read-window.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh). The pinned rev has
+# no read bypass at all: `flash_esp32_read()` takes the semaphore and calls
+# `flash_esp32_read_check_enc()` (which is `esp_flash_read()`, and that always
+# suspends the flash cache), and neither partition binding mentions a window.
+} read_window_req[] = {
+read_windows_mapped++
+flash_esp32_read_windows_map(dev);
+  read-window:

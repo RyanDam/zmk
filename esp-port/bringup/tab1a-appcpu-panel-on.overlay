@@ -1,0 +1,42 @@
+/*
+ * a19 WP1 step 2 (bench): the display devices stage 2 moves to core 1, enabled
+ * on the APPCPU image, so their internal-SRAM cost can be measured rather than
+ * estimated.
+ *
+ * This inverts the display half of tab1a-appcpu-drivers-off.overlay, and it is a
+ * measuring fragment: no product build uses it, and WP2 replaces it with whatever
+ * the ownership split actually turns out to be. Apply it AFTER that one.
+ *
+ * The chosen node is not decoration: Zephyr's LVGL glue and ZMK's own display code
+ * both reach the panel through `DEVICE_DT_GET(DT_CHOSEN(zephyr_display))`, and the
+ * APPCPU board file never sets it — enabling the panel node alone links with an
+ * undefined `__device_dts_ord_*`. Same class of finding as the LVGL
+ * bits-per-pixel value: whoever builds LVGL on core 1 owns the display's chosen
+ * node too.
+ *
+ * No `i2c1`: the touch controller is on `i2c0` (`touch@3b`), which the shield
+ * overlay already enables with its pinctrl on both images — enabling the unused
+ * second bus instead fails the binding check for a missing `pinctrl-0`.
+ *
+ * kscan0 stays disabled — stage 2 moves the panel and its touch controller, not
+ * the keypad. Nobody may drive spi2 or i2c0 from both images at once; which image
+ * owns them is WP2's decision, and this fragment does not settle it.
+ */
+
+/ {
+	chosen {
+		zephyr,display = &axs15231b;
+	};
+};
+
+&spi2 {
+	status = "okay";
+};
+
+&axs15231b {
+	status = "okay";
+};
+
+&axs15231b_touch {
+	status = "okay";
+};
