@@ -33,6 +33,21 @@ config AXS15231B_ROTATION_HW
 	  in axs15231b.c), leave this off - the default software route transposes
 	  each frame in the driver and is the proven path.
 
+config AXS15231B_SHADOW_FB
+	bool "Merge partial flushes into a PSRAM shadow frame, pushed asynchronously"
+	default n
+	depends on AXS15231B
+	help
+	  a19 bench: lets LVGL run in partial mode even though the panel ignores
+	  RASET and only ever accepts a full-width frame from row 0. Each partial
+	  flush is transposed into the driver's portrait PSRAM frame (the shadow)
+	  and, once LVGL marks the frame complete, ONE full RAMWR streams the
+	  shadow from a dedicated low-priority work queue. Nothing about the panel
+	  protocol changes — it sees the same proven frame shape — but the flush
+	  path no longer holds LVGL's thread or the bus arbitration hostage to the
+	  transfer: the screen updates asynchronously and touch keeps being served
+	  mid-push. Requires the software rotation route at rotation = 90.
+
 config AXS15231B_FORCE_PIO
 	bool "Stream pixel frames CPU-fed (no GDMA) even for large payloads"
 	default n

@@ -33,6 +33,7 @@
 #include <soc/gpio_struct.h> /* gpio_dev_t, for the GPIO-matrix clock inverter */
 
 #include <zmk/axs15231b_recovery.h>
+#include <zmk/axs15231b_stats.h>
 
 #define DT_DRV_COMPAT axs_axs15231b
 
@@ -64,9 +65,22 @@ BUILD_ASSERT(AXS_ROTATION == 0 || AXS_ROTATION == 90 || AXS_ROTATION == 180 || A
 /* DIRECT mode drops FULL_REFRESH (exclusive LVGL choice) and emits partial
  * areas; the panel only accepts full-width frames from row 0 (RASET ignored)
  * and the software transpose has no partial placement, so partials paint
- * wrong rows — corruption confirmed on glass. */
+ * wrong rows — corruption confirmed on glass. CONFIG_AXS15231B_SHADOW_FB is
+ * the way partial flushes become legal: they merge into a PSRAM shadow frame
+ * and the glass still only ever sees a whole frame from row 0. */
 #if AXS_ROTATION_SW && IS_ENABLED(CONFIG_LV_Z_DIRECT_RENDERING)
 #error "AXS15231B + software rotation requires LV_Z_FULL_REFRESH (no DIRECT rendering)"
+#endif
+
+#if AXS_ROTATION_SW && !IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB) &&                                  \
+    !IS_ENABLED(CONFIG_LV_Z_FULL_REFRESH)
+#error                                                                                             \
+    "AXS15231B flushes cannot be placed at arbitrary coordinates (RASET ignored): use LV_Z_FULL_REFRESH or CONFIG_AXS15231B_SHADOW_FB"
+#endif
+
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+BUILD_ASSERT(AXS_ROTATION != 0 && !AXS_ROTATION_HW && AXS_ROTATION == 90,
+             "shadow route is the bench shape: software rotation at 90");
 #endif
 
 /* MADCTL bits per rotation (MX 0x80, MY 0x40, MV 0x20). */
@@ -143,6 +157,17 @@ struct axs15231b_data {
      * hundreds of init commands interleave with live 23 ms frame streams and
      * the whole recovery stretches ~10 s (measured) behind bus arbitration. */
     bool recovering;
+
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    /* Shadow route: pushes run on a work queue, so every bus caller — push
+     * thread, flush thread's merge is CPU-only, blanking, recovery — orders
+     * through this instead of the single-threaded flush path. push_busy lets
+     * recovery wait out an in-flight frame instead of interleaving with it. */
+    struct k_mutex bus_lock;
+    struct k_work push_work;
+    atomic_t push_dirty;
+    atomic_t push_busy;
+#endif
 };
 
 /*
@@ -190,12 +215,33 @@ static int axs15231b_mspi_io_mode(const struct device *dev, enum mspi_io_mode io
  * (so stage 3 with a still-failing display_write means the error came from
  * between frames: transpose or allocation). Read by app/src/ui_link. */
 uint32_t zmk_axs_trace;
+
+/* a19 bench: per-step prices of the frame path, copied to the AMP_BENCH_*
+ * cells by app/src/ui_link/appcpu_psram.c. "push" counts RAMWR pixel frames of
+ * at least a framebuffer (the only such writer is the panel frame path), so
+ * its count is the visible-frame rate and its us-sum the bus+feed time. */
+struct zmk_axs_stats zmk_axs_stats;
+
+static inline void axs_stat_frame_done(uint32_t t0) {
+    uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+
+    zmk_axs_stats.push_n++;
+    zmk_axs_stats.push_us_last = us;
+    zmk_axs_stats.push_us_sum += us;
+    if (us > zmk_axs_stats.push_us_max) {
+        zmk_axs_stats.push_us_max = us;
+    }
+    zmk_axs_stats.push_done_ms = k_uptime_get_32();
+}
 #endif
 
 static int axs15231b_mspi_frame(const struct device *dev, uint8_t opcode, uint8_t cmd,
                                 const void *payload, size_t payload_len,
                                 enum mspi_io_mode io_mode) {
     const struct axs15231b_cfg *cfg = dev->config;
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    struct axs15231b_data *data = dev->data;
+#endif
     struct mspi_xfer_packet packet = {
         .dir = MSPI_TX,
         /* Command/address phases pack MSB-first: [opcode][0x00], [cmd][0x00]. */
@@ -226,6 +272,13 @@ static int axs15231b_mspi_frame(const struct device *dev, uint8_t opcode, uint8_
     zmk_axs_trace = (3U << 24) | ((uint32_t)xfer.xfer_mode << 16) | ((uint32_t)cmd << 8);
 #endif
 
+    /* The lock spans the I/O-mode switch too: the push thread's quad frame and
+     * a command's single line must not interleave a reconfigure between each
+     * other's check-and-transceive, and the mspi_io_mode cache is shared. */
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    k_mutex_lock(&data->bus_lock, K_FOREVER);
+#endif
+
     int err = axs15231b_mspi_io_mode(dev, io_mode);
 
     if (err) {
@@ -233,11 +286,26 @@ static int axs15231b_mspi_frame(const struct device *dev, uint8_t opcode, uint8_
         zmk_axs_trace = (1U << 24) | ((uint32_t)xfer.xfer_mode << 16) | ((uint32_t)cmd << 8) |
                         ((uint32_t)(-err) & 0xFFU);
 #endif
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+        k_mutex_unlock(&data->bus_lock);
+#endif
         return err;
     }
 
-    err = mspi_transceive(cfg->mspi_bus, &cfg->mspi_dev_id, &xfer);
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+    /* One framebuffer of pixels or more = a frame push: price it. */
+    const bool frame_counted = payload_len >= 65536U;
+    uint32_t frame_t0 = k_cycle_get_32();
+#endif
+
+    err = mspi_transceive(cfg->mspi_bus, &cfg->mspi_dev_id, &xfer);
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    k_mutex_unlock(&data->bus_lock);
+#endif
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+    if (frame_counted && err == 0) {
+        axs_stat_frame_done(frame_t0);
+    }
     if (err) {
         zmk_axs_trace = (2U << 24) | ((uint32_t)xfer.xfer_mode << 16) | ((uint32_t)cmd << 8) |
                         ((uint32_t)(-err) & 0xFFU);
@@ -539,6 +607,31 @@ static bool axs_frame_is_rotated(const struct display_buffer_descriptor *desc) {
 #endif
 }
 
+/* Transpose a full logical frame into the portrait PSRAM frame. Both the
+ * synchronous full-refresh route and the shadow route stream exactly that
+ * frame; only who waits for the bus differs. */
+static void axs_transpose_into_frame(const uint16_t *src, uint16_t pitch) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+    uint32_t t0 = k_cycle_get_32();
+#endif
+
+    for (uint16_t y0 = 0; y0 < AXS_HEIGHT; y0 += AXS_ROTATE_STRIP_ROWS) {
+        uint16_t rows = MIN(AXS_ROTATE_STRIP_ROWS, (uint16_t)(AXS_HEIGHT - y0));
+
+        axs_rotate_strip(src, pitch, y0, rows);
+        memcpy(axs_rotate_frame + (uint32_t)y0 * AXS_WIDTH, axs_rotate_scratch,
+               (size_t)rows * AXS_WIDTH * 2);
+    }
+
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+    uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+
+    if (us > zmk_axs_stats.transpose_us_max) {
+        zmk_axs_stats.transpose_us_max = us;
+    }
+#endif
+}
+
 static int axs15231b_write_rotated(const struct device *dev,
                                    const struct display_buffer_descriptor *desc, const void *buf) {
     const uint16_t *src = buf;
@@ -555,16 +648,86 @@ static int axs15231b_write_rotated(const struct device *dev,
     }
 
     /* Transpose strip by strip into the physical frame, then stream it once. */
-    for (uint16_t y0 = 0; y0 < AXS_HEIGHT; y0 += AXS_ROTATE_STRIP_ROWS) {
-        uint16_t rows = MIN(AXS_ROTATE_STRIP_ROWS, AXS_HEIGHT - y0);
-
-        axs_rotate_strip(src, desc->pitch, y0, rows);
-        memcpy(axs_rotate_frame + (uint32_t)y0 * AXS_WIDTH, axs_rotate_scratch,
-               (size_t)rows * AXS_WIDTH * 2);
-    }
+    axs_transpose_into_frame(src, desc->pitch);
 
     return axs15231b_tx_color(dev, AXS_CMD_RAMWR, axs_rotate_frame, sizeof(axs_rotate_frame));
 }
+
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+/*
+ * Shadow framebuffer route (a19 bench): `axs_rotate_frame` doubles as the
+ * portrait shadow holding the current image. LVGL runs in partial mode; each
+ * region lands here at its glass coordinates, and when LVGL marks the frame
+ * complete ONE proven full-width RAMWR streams the shadow from a dedicated
+ * low-priority work queue. The panel sees the identical frame shape — nothing
+ * about the unproven-window protocol changes — while the flush path stops
+ * holding LVGL's thread (and therefore touch polling) hostage to the transfer.
+ */
+#define AXS_PUSH_WQ_PRIO K_PRIO_PREEMPT(8)
+
+K_THREAD_STACK_DEFINE(axs_push_wq_stack, 2048);
+static struct k_work_q axs_push_wq;
+
+/* Composition (logical = (479 - phys_y, phys_x)): a logical column X lands on
+ * shadow row (479 - X), and that column's h pixels (Y = ly..) are contiguous
+ * in the shadow. The source walk strides the VDB pitch. */
+static void axs_shadow_merge(uint16_t lx, uint16_t ly, uint16_t w, uint16_t h, const uint16_t *src,
+                             uint16_t pitch) {
+    for (uint16_t c = 0; c < w; c++) {
+        uint16_t *dst = axs_rotate_frame + (uint32_t)(AXS_HEIGHT - 1 - (lx + c)) * AXS_WIDTH + ly;
+        const uint16_t *s = src + c;
+
+        for (uint16_t r = 0; r < h; r++) {
+            dst[r] = s[(uint32_t)r * pitch];
+        }
+    }
+}
+
+static void axs_shadow_request_push(struct axs15231b_data *data) {
+    atomic_set(&data->push_dirty, 1);
+    k_work_submit_to_queue(&axs_push_wq, &data->push_work);
+}
+
+static void axs_push_handler(struct k_work *work) {
+    const struct device *dev = DEVICE_DT_INST_GET(0);
+    struct axs15231b_data *data = dev->data;
+
+    ARG_UNUSED(work);
+    atomic_set(&data->push_busy, 1);
+
+    while (atomic_set(&data->push_dirty, 0) != 0) {
+        int err;
+
+        if (!data->initialized || data->recovering) {
+            break;
+        }
+
+        /* Same transaction the full-refresh route proves: CASET re-arms the
+         * write pointer and sets the row wrap. A bare RAMWR streams cleanly
+         * into nowhere after the first (errno 0, GRAM untouched, the glass
+         * keeps showing stale pixels — a bench-learned failure). */
+        const uint8_t caset[4] = {0x00, 0x00, (uint8_t)((AXS_WIDTH - 1) >> 8),
+                                  (uint8_t)((AXS_WIDTH - 1) & 0xFF)};
+
+        err = axs15231b_tx_cmd(dev, AXS_CMD_CASET, caset, sizeof(caset));
+        if (err != 0) {
+            LOG_ERR("shadow push CASET failed: %d", err);
+            break;
+        }
+
+        /* A merge concurrent with the push tears at worst transiently — one
+         * frame mixing two instants — and the re-push check at the loop top
+         * keeps eventual freshness. */
+        err = axs15231b_tx_color(dev, AXS_CMD_RAMWR, axs_rotate_frame, sizeof(axs_rotate_frame));
+        if (err != 0) {
+            LOG_ERR("shadow push failed: %d", err);
+            break;
+        }
+    }
+
+    atomic_set(&data->push_busy, 0);
+}
+#endif /* AXS15231B_SHADOW_FB */
 #endif /* AXS_ROTATION_SW */
 
 static int axs15231b_write(const struct device *dev, const uint16_t x, const uint16_t y,
@@ -579,6 +742,46 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
     if (data->recovering) {
         return -EBUSY; /* recovery owns the bus; full repaint follows it */
     }
+
+#if AXS_ROTATION_SW && IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    /* Shadow route: every flush is placed into the PSRAM frame at glass
+     * coordinates and NOTHING goes onto the bus from here; a push of the whole
+     * frame is requested once LVGL marks it complete. Bounds are the logical
+     * 480x320 box (rotation 90), so `x` spans AXS_HEIGHT and `y` AXS_WIDTH. */
+    if (x == 0 && y == 0 && axs_frame_is_rotated(desc)) {
+        axs_transpose_into_frame((const uint16_t *)buf, desc->pitch);
+        if (!desc->frame_incomplete) {
+            axs_shadow_request_push(data);
+        }
+        return 0;
+    }
+
+    if (x + desc->width <= AXS_HEIGHT && y + desc->height <= AXS_WIDTH) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+        uint32_t t0 = k_cycle_get_32();
+#endif
+
+        axs_shadow_merge(x, y, desc->width, desc->height, (const uint16_t *)buf, desc->pitch);
+
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+        uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+
+        zmk_axs_stats.merge_n++;
+        if (us > zmk_axs_stats.merge_us_max) {
+            zmk_axs_stats.merge_us_max = us;
+        }
+#endif
+
+        if (!desc->frame_incomplete) {
+            axs_shadow_request_push(data);
+        }
+        return 0;
+    }
+
+    LOG_ERR("shadow route: flush %ux%u at (%u,%u) outside the logical %ux%u", desc->width,
+            desc->height, x, y, (unsigned int)AXS_HEIGHT, (unsigned int)AXS_WIDTH);
+    return -EINVAL;
+#endif
 
 #if AXS_ROTATION_SW
     if (x == 0 && y == 0 && axs_frame_is_rotated(desc)) {
@@ -670,6 +873,7 @@ static int axs15231b_blanking_on(const struct device *dev) {
 }
 
 static int axs15231b_blanking_off(const struct device *dev) {
+    struct axs15231b_data *data = dev->data;
     int err;
 
     err = axs15231b_tx_cmd(dev, AXS_CMD_SLPOUT, NULL, 0);
@@ -684,7 +888,15 @@ static int axs15231b_blanking_off(const struct device *dev) {
     }
     k_msleep(AXS_DISPON_DELAY_MS);
 
-    return axs15231b_set_backlight(dev, true);
+    err = axs15231b_set_backlight(dev, true);
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    /* SLPIN may drop GRAM on this controller: the shadow is the only place
+     * the current frame still exists, so wake means re-push. */
+    if (data->initialized) {
+        axs_shadow_request_push(data);
+    }
+#endif
+    return err;
 }
 
 static void axs15231b_get_capabilities(const struct device *dev,
@@ -792,6 +1004,17 @@ static int axs15231b_init(const struct device *dev) {
     /* Mode 3 only works on this pad with the GPIO-matrix inverter on. */
     axs_mspi_clock_invert(cfg);
 
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    /* Before any bus call (mspi_frame locks) or push (work exists): the route
+     * is live from the first flush. */
+    k_mutex_init(&data->bus_lock);
+    k_work_init(&data->push_work, axs_push_handler);
+    k_work_queue_init(&axs_push_wq);
+    k_work_queue_start(&axs_push_wq, axs_push_wq_stack, K_THREAD_STACK_SIZEOF(axs_push_wq_stack),
+                       AXS_PUSH_WQ_PRIO, NULL);
+    k_thread_name_set(&axs_push_wq.thread, "axs_push");
+#endif
+
     if (cfg->reset.port != NULL) {
         if (!device_is_ready(cfg->reset.port)) {
             LOG_ERR("Reset GPIO port not ready");
@@ -832,6 +1055,14 @@ int zmk_axs15231b_recover(const struct device *dev, bool hard) {
 
     LOG_WRN("recovering panel (%s reset)", hard ? "hard" : "soft");
 
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    /* Let an in-flight shadow push finish (bounded: it is one frame), so the
+     * init replay never interleaves with a RAMWR. */
+    for (int i = 0; i < 200 && atomic_get(&data->push_busy) != 0; i++) {
+        k_msleep(5);
+    }
+#endif
+
     /* Refuse UI flushes while init replays: see data->recovering. */
     data->recovering = true;
 
@@ -850,8 +1081,48 @@ int zmk_axs15231b_recover(const struct device *dev, bool hard) {
     }
 
     LOG_INF("panel recovered; GRAM is black until the UI repaints");
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+    /* The shadow still holds the pre-fault frame: put it straight back. */
+    if (data->initialized) {
+        axs_shadow_request_push(data);
+    }
+#endif
     return 0;
 }
+
+#if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
+int zmk_axs15231b_bench_pattern(const struct device *dev, uint16_t rgb565, uint32_t *rd_sample) {
+    struct axs15231b_data *data = dev->data;
+
+    if (dev != DEVICE_DT_INST_GET(0)) {
+        return -ENODEV;
+    }
+    if (!data->initialized) {
+        return -EAGAIN;
+    }
+
+    /* Paints over whatever LVGL merges next — the caller parks the render
+     * source, and re-arms the push each request so the pattern outlives one
+     * in-flight frame. The fill races the push worker unsynchronised: mixing
+     * two solid colours is still a solid screen.
+     */
+    for (size_t i = 0; i < ARRAY_SIZE(axs_rotate_frame); i++) {
+        axs_rotate_frame[i] = rgb565;
+    }
+
+    if (rd_sample != NULL) {
+        /* Read the fill back through the same pointer the push DMA reads: the
+         * value must be the colour twice, or the wire carries garbage while
+         * errno stays clean.
+         */
+        *rd_sample = ((uint32_t)axs_rotate_frame[1] << 16) | axs_rotate_frame[0];
+    }
+
+    axs_shadow_request_push(data);
+
+    return 0;
+}
+#endif
 
 static const struct display_driver_api axs15231b_api = {
     .write = axs15231b_write,
