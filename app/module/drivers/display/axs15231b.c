@@ -167,6 +167,13 @@ struct axs15231b_data {
     struct k_work push_work;
     atomic_t push_dirty;
     atomic_t push_busy;
+    /* Given once the pusher has streamed everything merged so far and is idle:
+     * the shadow is a single buffer, so that is the only moment it is safe to
+     * merge the next frame into. Waited on by the flush lane alone. */
+    struct k_sem push_idle;
+    /* Area merged into the frame under construction, cleared on its last band.
+     * Flush lane only, hence not atomic. */
+    uint32_t frame_area_px;
 #endif
 };
 
@@ -661,7 +668,9 @@ static int axs15231b_write_rotated(const struct device *dev,
  * complete ONE proven full-width RAMWR streams the shadow from a dedicated
  * low-priority work queue. The panel sees the identical frame shape — nothing
  * about the unproven-window protocol changes — while the flush path stops
- * holding LVGL's thread (and therefore touch polling) hostage to the transfer.
+ * holding LVGL's thread (and therefore touch polling) hostage to the transfer,
+ * except for screen sweeps, which wait for their own push so full-screen motion
+ * is paced by the panel instead of by LVGL's render speed.
  */
 #define AXS_PUSH_WQ_PRIO K_PRIO_PREEMPT(8)
 
@@ -686,6 +695,36 @@ static void axs_shadow_merge(uint16_t lx, uint16_t ly, uint16_t w, uint16_t h, c
 static void axs_shadow_request_push(struct axs15231b_data *data) {
     atomic_set(&data->push_dirty, 1);
     k_work_submit_to_queue(&axs_push_wq, &data->push_work);
+}
+
+/*
+ * One rendered frame has landed in the shadow: ask for it, and — when the frame
+ * is a screen sweep — stay put until it is on the glass. The hold is what paces
+ * a full-screen animation: the panel costs ~45 ms per 300 KB frame and LVGL
+ * renders one in a fraction of that, so unheld, its frames overwrite each other
+ * in the single shadow before the pusher reaches them (bench: 7 pushes per page
+ * transition, ~2 legible positions, i.e. a slide that reads as a jump). Widget
+ * flushes (a 108x76 tile, a pip, the dots) stay fully async — a tap must never
+ * queue behind the bus — and the sweep-vs-widget gap is over an order of
+ * magnitude, so the threshold is not a tuning knob.
+ */
+#define AXS_PACE_FRAME_MIN_PX ((uint32_t)AXS_WIDTH * AXS_HEIGHT * 3 / 4)
+#define AXS_PACE_TIMEOUT_MS 120U /* ~2 frames: a recovery holding the bus must not hold LVGL */
+
+static void axs_shadow_stream(struct axs15231b_data *data, uint32_t frame_area_px) {
+    bool pace = frame_area_px >= AXS_PACE_FRAME_MIN_PX;
+
+    if (pace) {
+        /* Only a push finished after this request may release the wait. */
+        while (k_sem_take(&data->push_idle, K_NO_WAIT) == 0) {
+        }
+    }
+
+    axs_shadow_request_push(data);
+
+    if (pace) {
+        k_sem_take(&data->push_idle, K_MSEC(AXS_PACE_TIMEOUT_MS));
+    }
 }
 
 static void axs_push_handler(struct k_work *work) {
@@ -726,6 +765,9 @@ static void axs_push_handler(struct k_work *work) {
     }
 
     atomic_set(&data->push_busy, 0);
+    /* The shadow is free again: everything merged so far is on the glass, and a
+     * recovery-bailed loop releases the waiter too. */
+    k_sem_give(&data->push_idle);
 }
 #endif /* AXS15231B_SHADOW_FB */
 #endif /* AXS_ROTATION_SW */
@@ -745,13 +787,14 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
 
 #if AXS_ROTATION_SW && IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
     /* Shadow route: every flush is placed into the PSRAM frame at glass
-     * coordinates and NOTHING goes onto the bus from here; a push of the whole
-     * frame is requested once LVGL marks it complete. Bounds are the logical
-     * 480x320 box (rotation 90), so `x` spans AXS_HEIGHT and `y` AXS_WIDTH. */
+     * coordinates and NOTHING goes onto the bus from here; once LVGL marks the
+     * frame complete it is streamed, with a hold for screen sweeps (see
+     * axs_shadow_stream). Bounds are the logical 480x320 box (rotation 90), so
+     * `x` spans AXS_HEIGHT and `y` AXS_WIDTH. */
     if (x == 0 && y == 0 && axs_frame_is_rotated(desc)) {
         axs_transpose_into_frame((const uint16_t *)buf, desc->pitch);
         if (!desc->frame_incomplete) {
-            axs_shadow_request_push(data);
+            axs_shadow_stream(data, (uint32_t)desc->width * desc->height);
         }
         return 0;
     }
@@ -762,6 +805,7 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
 #endif
 
         axs_shadow_merge(x, y, desc->width, desc->height, (const uint16_t *)buf, desc->pitch);
+        data->frame_area_px += (uint32_t)desc->width * desc->height;
 
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
         uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
@@ -773,7 +817,8 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
 #endif
 
         if (!desc->frame_incomplete) {
-            axs_shadow_request_push(data);
+            axs_shadow_stream(data, data->frame_area_px);
+            data->frame_area_px = 0;
         }
         return 0;
     }
@@ -1008,6 +1053,7 @@ static int axs15231b_init(const struct device *dev) {
     /* Before any bus call (mspi_frame locks) or push (work exists): the route
      * is live from the first flush. */
     k_mutex_init(&data->bus_lock);
+    k_sem_init(&data->push_idle, 0, 1);
     k_work_init(&data->push_work, axs_push_handler);
     k_work_queue_init(&axs_push_wq);
     k_work_queue_start(&axs_push_wq, axs_push_wq_stack, K_THREAD_STACK_SIZEOF(axs_push_wq_stack),
