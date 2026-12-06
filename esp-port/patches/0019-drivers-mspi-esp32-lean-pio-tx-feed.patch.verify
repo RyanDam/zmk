@@ -1,0 +1,9 @@
+# Post-image probe for 0019-drivers-mspi-esp32-lean-pio-tx-feed.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh). The pinned rev
+# polls the transfer deadline with k_uptime_get() every iteration and has no
+# TX-only data-register stream path at all.
+transfer_pio_tx_stream
+(++spins & 0x3F) == 0 && k_uptime_get() > deadline
+Only the first piece replays the command/address phase

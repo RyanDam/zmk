@@ -1,0 +1,19 @@
+/*
+ * a19 bisect — signal-quality probe: same lean feed, panel clock 40 -> 20 MHz.
+ * The panel's QSPI runs through the GPIO matrix (mode-3 clock inversion), and
+ * the lean feed removed ~12 us of idle between the 64-byte pieces of every
+ * frame. If mis-decoded bytes (freeze: pixel byte as command; noise: byte-count
+ * slip) are signal quality on this route, a slower clock should run clean far
+ * longer. Not in-spec either (AXS15231B wants >=100 ns clock cycle, i.e.
+ * <=10 MHz — both 40 and 20 MHz overspeed the panel spec; the datasheet's own
+ * 10 MHz is a full-refresh build).
+ *
+ * Use an INTEGER divider of the 240 MHz source only: 40 = 240/6, 20 = 240/12.
+ * A 26 MHz attempt (240/9.23) needed the fractional divider and showed noise
+ * from the very first cold-boot frame — treat fractional clocks as broken for
+ * this panel, whatever the mechanism inside the precompiled HAL.
+ */
+
+&axs15231b {
+	mspi-max-frequency = <20000000>;
+};

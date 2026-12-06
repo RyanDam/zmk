@@ -1,0 +1,135 @@
+diff --git a/drivers/mspi/Kconfig.esp32 b/drivers/mspi/Kconfig.esp32
+--- a/drivers/mspi/Kconfig.esp32
++++ b/drivers/mspi/Kconfig.esp32
+diff --git a/drivers/mspi/mspi_esp32.c b/drivers/mspi/mspi_esp32.c
+--- a/drivers/mspi/mspi_esp32.c
++++ b/drivers/mspi/mspi_esp32.c
+@@ -645,11 +645,18 @@
+ 	}
+ #else
+ 	int64_t deadline = k_uptime_get() + timeout_ms;
++	unsigned int spins = 0;
+ 
+ 	spi_hal_user_start(hal);
+ 
++	/*
++	 * The done bit costs one register read; k_uptime_get() would cost more
++	 * than that per poll, and at 64 bytes a piece a long-running PIO stream
++	 * polls it thousands of times. Check the deadline every 64th spin: a
++	 * stuck peripheral is still bounded, the hot path is a register read.
++	 */
+ 	while (!spi_hal_usr_is_done(hal)) {
+-		if (k_uptime_get() > deadline) {
++		if ((++spins & 0x3F) == 0 && k_uptime_get() > deadline) {
+ 			LOG_ERR("Transfer timed out after %u ms", timeout_ms);
+ 			return -ETIMEDOUT;
+ 		}
+@@ -779,6 +786,91 @@
+ cleanup:
+ 	k_free(tmp);
+ 	return res;
++}
++
++/*
++ * TX-only, data-register (no-DMA) stream: the same pieces as the generic loop,
++ * but the per-piece register reconfiguration is reduced to what actually
++ * changes. A long frame through the generic path re-runs transfer_clear_fifo,
++ * transfer_prepare_data and a full spi_hal_setup_trans for every 64-byte
++ * piece — roughly four times the bus time of the piece itself, which is the
++ * whole difference between ~4 MB/s and the ~13 MB/s a CPU-fed quad frame can
++ * sustain. Per piece that leaves: the done-bit clear (user_start doesn't
++ * clear it and the generic path relies on setup_trans to), the bit length,
++ * the 64-byte buffer, the CS hold flag, and start.
++ */
++static int IRAM_ATTR transfer_pio_tx_stream(const struct device *dev,
++					    const struct mspi_xfer *xfer,
++					    const struct mspi_xfer_packet *packet)
++{
++	const struct mspi_esp32_config *config = dev->config;
++	struct mspi_esp32_data *data = dev->data;
++	spi_hal_context_t *hal = &data->hal;
++	const spi_hal_dev_config_t *hal_dev = &data->dev_config;
++	const uint32_t timeout_ms = xfer->timeout != 0 ? xfer->timeout : config->transfer_timeout;
++	const size_t max_len = SOC_SPI_MAXIMUM_BUFFER_SIZE;
++	spi_hal_trans_config_t tc = {0};
++	size_t offset = 0;
++	int res;
++
++	tc.line_mode = data->trans_config.line_mode;
++	tc.cs_keep_active = true; /* any piece but the last holds CS, see below */
++	tc.dummy_bits = xfer->tx_dummy;
++	transfer_setup_cmd_addr(xfer, packet, &tc);
++	tc.send_buffer = packet->data_buf;
++
++	transfer_clear_fifo(hal);
++	spi_hal_setup_trans(hal, hal_dev, &tc);
++
++	/* A previous DMA transaction leaves the DMA path enabled and the HAL
++	 * never clears it; the controller would take data from the DMA instead
++	 * of the data registers we are about to fill.
++	 */
++	spi_ll_dma_tx_enable(hal->hw, 0);
++	spi_ll_dma_rx_enable(hal->hw, 0);
++	spi_ll_cpu_tx_fifo_reset(hal->hw);
++	spi_ll_cpu_rx_fifo_reset(hal->hw);
++
++	spi_ll_enable_mosi(hal->hw, true);
++	spi_ll_enable_miso(hal->hw, false);
++
++	while (offset < packet->num_bytes) {
++		size_t len = MIN(packet->num_bytes - offset, max_len);
++		bool last_piece = (offset + len == packet->num_bytes);
++
++		/*
++		 * Only the first piece replays the command/address phase: the
++		 * generic path passes first=false for the rest, and setup_trans
++		 * then programs zero bit lengths. With one setup_trans here, the
++		 * lengths must be zeroed by hand — a repeated header per piece
++		 * would decode as stray commands on the panel.
++		 */
++		if (offset > 0) {
++			spi_ll_set_command_bitlen(hal->hw, 0);
++			spi_ll_set_addr_bitlen(hal->hw, 0);
++		}
++
++		spi_ll_clear_int_stat(hal->hw);
++		spi_ll_master_keep_cs(hal->hw, !last_piece || xfer->hold_ce);
++		spi_ll_set_mosi_bitlen(hal->hw, len << 3);
++		spi_ll_write_buffer(hal->hw, packet->data_buf + offset, len << 3);
++
++		res = transfer_start_and_wait(dev, timeout_ms);
++		if (res != 0) {
++			transfer_reset(dev);
++			return res;
++		}
++
++#if IS_ENABLED(CONFIG_MSPI_ESP32_TX_PIECE_GAP_US)
++		if (!last_piece) {
++			k_busy_wait(CONFIG_MSPI_ESP32_TX_PIECE_GAP_US);
++		}
++#endif
++
++		offset += len;
++	}
++
++	return 0;
+ }
+ 
+ /*
+@@ -804,6 +896,16 @@
+ 	if (packet->num_bytes > 0 && packet->data_buf == NULL) {
+ 		LOG_ERR("Packet %zu: no data buffer", packet_index);
+ 		return -EINVAL;
++	}
++
++	if (!dma && IS_ENABLED(CONFIG_MSPI_ESP32_PIO_TX_LEAN) && packet->dir == MSPI_TX &&
++	    packet->num_bytes > 0) {
++		res = transfer_pio_tx_stream(dev, xfer, packet);
++		if (res == 0) {
++			LOG_DBG("%s[%zu]: %u bytes done", __func__, packet_index,
++				packet->num_bytes);
++		}
++		return res;
+ 	}
+ 
+ 	do {

@@ -1,0 +1,12 @@
+/*
+ * a19 probe — the closest-to-factory frame shape this bench can make: pixel
+ * phase quad 1-1-4 at the panel's SPEC clock (AXS15231B: 100 ns cycle =
+ * 10 MHz; the product's 40 MHz is a 4x overclock), generic per-piece feed
+ * (0019 inert via the companion fragment). If a solid direct paint is still
+ * noise here, every software and clock variable is exonerated and the fault
+ * is hardware: the panel controller or its rails.
+ */
+
+&axs15231b {
+	mspi-max-frequency = <10000000>;
+};
