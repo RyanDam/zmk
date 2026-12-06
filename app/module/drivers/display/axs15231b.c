@@ -58,8 +58,7 @@ LOG_MODULE_REGISTER(axs15231b, CONFIG_DISPLAY_LOG_LEVEL);
 #define AXS_ROTATION_HW IS_ENABLED(CONFIG_AXS15231B_ROTATION_HW)
 #define AXS_ROTATION_SW (AXS_ROTATION != 0 && !AXS_ROTATION_HW)
 
-BUILD_ASSERT(AXS_ROTATION == 0 || AXS_ROTATION == 90 || AXS_ROTATION == 180 ||
-                     AXS_ROTATION == 270,
+BUILD_ASSERT(AXS_ROTATION == 0 || AXS_ROTATION == 90 || AXS_ROTATION == 180 || AXS_ROTATION == 270,
              "rotation: one of 0/90/180/270");
 
 /* DIRECT mode drops FULL_REFRESH (exclusive LVGL choice) and emits partial
@@ -109,11 +108,12 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(DT_PARENT(DT_INST(0, axs_axs15231b)), espressif_
 
 /* Pixel-phase line width, from the node's mspi-io-mode (binding enum order
  * matches enum mspi_io_mode so the index is the value). */
-#define AXS_MSPI_PIXELS_IO_MODE                                                                          \
-    ((enum mspi_io_mode)DT_ENUM_IDX_OR(DT_INST(0, axs_axs15231b), mspi_io_mode, MSPI_IO_MODE_SINGLE))
+#define AXS_MSPI_PIXELS_IO_MODE                                                                    \
+    ((enum mspi_io_mode)DT_ENUM_IDX_OR(DT_INST(0, axs_axs15231b), mspi_io_mode,                    \
+                                       MSPI_IO_MODE_SINGLE))
 
 BUILD_ASSERT(AXS_MSPI_PIXELS_IO_MODE == MSPI_IO_MODE_SINGLE ||
-                     AXS_MSPI_PIXELS_IO_MODE == MSPI_IO_MODE_QUAD_1_1_4,
+                 AXS_MSPI_PIXELS_IO_MODE == MSPI_IO_MODE_QUAD_1_1_4,
              "mspi-io-mode: the header is always one line (command/address phases); the "
              "pixel phase is 1-1-1 or 1-1-4, nothing else");
 
@@ -163,8 +163,8 @@ static int axs15231b_mspi_io_mode(const struct device *dev, enum mspi_io_mode io
     dev_cfg = cfg->mspi_dev_cfg;
     dev_cfg.io_mode = io_mode;
 
-    int err = mspi_dev_config(cfg->mspi_bus, &cfg->mspi_dev_id, MSPI_DEVICE_CONFIG_IO_MODE,
-                              &dev_cfg);
+    int err =
+        mspi_dev_config(cfg->mspi_bus, &cfg->mspi_dev_id, MSPI_DEVICE_CONFIG_IO_MODE, &dev_cfg);
     if (err) {
         LOG_ERR("MSPI I/O mode %d failed: %d", io_mode, err);
         return err;
@@ -184,6 +184,14 @@ static int axs15231b_mspi_io_mode(const struct device *dev, enum mspi_io_mode io
  * the seam the panel parses the payload's first bytes as a header, which paints
  * noise and decodes pixel bytes like 0x10 (SLEEP IN) as commands.
  */
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+/* a19 bench: last frame event, packed [stage:8][xfer_mode:8][cmd:8][errno:8].
+ * stage 3 = frame entered, 1 = I/O-mode reconfig failed, 2 = transceive failed
+ * (so stage 3 with a still-failing display_write means the error came from
+ * between frames: transpose or allocation). Read by app/src/ui_link. */
+uint32_t zmk_axs_trace;
+#endif
+
 static int axs15231b_mspi_frame(const struct device *dev, uint8_t opcode, uint8_t cmd,
                                 const void *payload, size_t payload_len,
                                 enum mspi_io_mode io_mode) {
@@ -197,8 +205,11 @@ static int axs15231b_mspi_frame(const struct device *dev, uint8_t opcode, uint8_
         .data_buf = (uint8_t *)payload,
     };
     struct mspi_xfer xfer = {
-        /* Payloads over a FIFO's worth ride GDMA; command frames stay on PIO. */
-        .xfer_mode = payload_len > 32U ? MSPI_DMA : MSPI_PIO,
+        /* Payloads over a FIFO's worth ride GDMA; command frames stay on PIO.
+         * AXS15231B_FORCE_PIO (bench) keeps big frames CPU-fed: see Kconfig. */
+        .xfer_mode = IS_ENABLED(CONFIG_AXS15231B_FORCE_PIO)
+                         ? MSPI_PIO
+                         : (payload_len > 32U ? MSPI_DMA : MSPI_PIO),
         .cmd_length = 2,
         .addr_length = 2,
         .hold_ce = false,
@@ -207,17 +218,32 @@ static int axs15231b_mspi_frame(const struct device *dev, uint8_t opcode, uint8_
         /* The controller's ~100 ms default timeout is sized for flash reads; a
          * 300 kB RGB565 frame runs over 2 s at 1 MHz. Ask for twice the
          * transfer's own duration (clock divider may round down). */
-        .timeout = (uint32_t)((2ULL * payload_len * 8ULL * 1000ULL) /
-                              MAX(cfg->mspi_dev_cfg.freq, 1U)) +
-                   50U,
+        .timeout =
+            (uint32_t)((2ULL * payload_len * 8ULL * 1000ULL) / MAX(cfg->mspi_dev_cfg.freq, 1U)) +
+            50U,
     };
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+    zmk_axs_trace = (3U << 24) | ((uint32_t)xfer.xfer_mode << 16) | ((uint32_t)cmd << 8);
+#endif
+
     int err = axs15231b_mspi_io_mode(dev, io_mode);
 
     if (err) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+        zmk_axs_trace = (1U << 24) | ((uint32_t)xfer.xfer_mode << 16) | ((uint32_t)cmd << 8) |
+                        ((uint32_t)(-err) & 0xFFU);
+#endif
         return err;
     }
 
-    return mspi_transceive(cfg->mspi_bus, &cfg->mspi_dev_id, &xfer);
+    err = mspi_transceive(cfg->mspi_bus, &cfg->mspi_dev_id, &xfer);
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+    if (err) {
+        zmk_axs_trace = (2U << 24) | ((uint32_t)xfer.xfer_mode << 16) | ((uint32_t)cmd << 8) |
+                        ((uint32_t)(-err) & 0xFFU);
+    }
+#endif
+    return err;
 }
 
 /* Send a command and optional parameters, header and parameters on one line. */
@@ -405,10 +431,10 @@ static int axs15231b_send_init(const struct device *dev) {
 
 #if AXS_ROTATION_HW
     /* Hardware route: unproven on the bench, see the rotation note above. */
-    uint8_t madctl = (AXS_ROTATION == 90)      ? AXS_MADCTL_ROT_90
-                     : (AXS_ROTATION == 180)   ? AXS_MADCTL_ROT_180
-                     : (AXS_ROTATION == 270)   ? AXS_MADCTL_ROT_270
-                                               : AXS_MADCTL_ROT_0;
+    uint8_t madctl = (AXS_ROTATION == 90)    ? AXS_MADCTL_ROT_90
+                     : (AXS_ROTATION == 180) ? AXS_MADCTL_ROT_180
+                     : (AXS_ROTATION == 270) ? AXS_MADCTL_ROT_270
+                                             : AXS_MADCTL_ROT_0;
 #else
     uint8_t madctl = 0x00; /* no swap, no mirror: rotation (if any) is software */
 #endif
@@ -468,6 +494,10 @@ static int axs15231b_send_init(const struct device *dev) {
  * Reads walk the PSRAM source row-wise, writes use a small internal-RAM
  * scratch, so no 300 KB staging buffer is needed.
  */
+/* De-pitch band: rows per RAMWRC chunk of the pitched-flush path. 8 lines
+ * x 960 B = 7.5 KB — sized for the AMP UI image's tiny DRAM. */
+#define AXS_DEPITCH_ROWS 8
+
 #define AXS_ROTATE_STRIP_ROWS 8
 
 static uint16_t axs_rotate_scratch[AXS_ROTATE_STRIP_ROWS * AXS_WIDTH] __aligned(4);
@@ -489,8 +519,8 @@ static void axs_rotate_strip(const uint16_t *src, uint16_t pitch, uint16_t y0, u
 #if AXS_ROTATION == 90
             axs_rotate_scratch[r * AXS_WIDTH + x] = scol[AXS_HEIGHT - 1 - (y0 + r)];
 #elif AXS_ROTATION == 270
-            axs_rotate_scratch[r * AXS_WIDTH + x] = src[(uint32_t)(AXS_WIDTH - 1 - x) * pitch +
-                                                        y0 + r];
+            axs_rotate_scratch[r * AXS_WIDTH + x] =
+                src[(uint32_t)(AXS_WIDTH - 1 - x) * pitch + y0 + r];
 #elif AXS_ROTATION == 180
             axs_rotate_scratch[r * AXS_WIDTH + x] =
                 src[(uint32_t)(AXS_HEIGHT - 1 - (y0 + r)) * pitch + (AXS_WIDTH - 1 - x)];
@@ -582,7 +612,8 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
 
     if (y != 0) {
         LOG_WRN("AXS15231B: flush at y=%u cannot be placed (QSPI window is columns-only; "
-                "run LVGL in full-refresh mode)", y);
+                "run LVGL in full-refresh mode)",
+                y);
     }
 
     /* RAMWR (0x2C) restarts the window, RAMWRC (0x3C) keeps the row pointer;
@@ -590,28 +621,37 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
     const uint8_t ram_cmd = (y == 0) ? AXS_CMD_RAMWR : AXS_CMD_RAMWRC;
 
     /* desc->pitch (pixels) can exceed desc->width because LVGL aligns the
-     * stride; RAMWR needs a contiguous stream, so copy when pitched. */
+     * stride (and GDMA wants cache-line-aligned buffers); RAMWR needs a
+     * contiguous stream, so copy when pitched. A full-frame k_malloc served
+     * the single-image build but cannot exist in the AMP UI image's DRAM, so
+     * de-pitch through a small static band streamed as RAMWRC chunks (the
+     * proven continuation: CS stays per-chunk, the row pointer advances).
+     */
     uint32_t total_bytes = (uint32_t)desc->width * desc->height * 2;
 
     if (desc->pitch == desc->width) {
         return axs15231b_tx_color(dev, ram_cmd, buf, total_bytes);
     }
 
-    uint8_t *tmp = k_malloc(total_bytes);
-    if (tmp == NULL) {
-        LOG_ERR("No memory for %u byte frame buffer", total_bytes);
-        return -ENOMEM;
+    static uint16_t axs_depitch[AXS_DEPITCH_ROWS * AXS_LOGICAL_WIDTH] __aligned(64);
+
+    for (uint16_t y0 = 0; y0 < desc->height; y0 += AXS_DEPITCH_ROWS) {
+        uint16_t rows = MIN(AXS_DEPITCH_ROWS, (uint16_t)(desc->height - y0));
+        const uint8_t *src = (const uint8_t *)buf;
+
+        for (uint16_t r = 0; r < rows; r++) {
+            memcpy(axs_depitch + ((uint32_t)r * desc->width),
+                   src + ((uint32_t)(y0 + r) * desc->pitch * 2U), (size_t)desc->width * 2U);
+        }
+
+        err = axs15231b_tx_color(dev, y0 == 0 ? ram_cmd : AXS_CMD_RAMWRC, axs_depitch,
+                                 (size_t)rows * desc->width * 2U);
+        if (err) {
+            return err;
+        }
     }
 
-    const uint8_t *src = buf;
-    for (uint16_t row = 0; row < desc->height; row++) {
-        memcpy(tmp + (uint32_t)row * desc->width * 2, src + (uint32_t)row * desc->pitch * 2,
-               (uint32_t)desc->width * 2);
-    }
-
-    err = axs15231b_tx_color(dev, ram_cmd, tmp, total_bytes);
-    k_free(tmp);
-    return err;
+    return 0;
 }
 
 static int axs15231b_blanking_on(const struct device *dev) {
@@ -686,11 +726,10 @@ static int axs15231b_set_orientation(const struct device *dev,
     /* Software route: the PANEL stays normal; only LVGL/flush rotate. */
     return (orientation == DISPLAY_ORIENTATION_NORMAL) ? 0 : -ENOTSUP;
 #else
-    const enum display_orientation want =
-        (AXS_ROTATION == 90)    ? DISPLAY_ORIENTATION_ROTATED_90
-        : (AXS_ROTATION == 180) ? DISPLAY_ORIENTATION_ROTATED_180
-        : (AXS_ROTATION == 270) ? DISPLAY_ORIENTATION_ROTATED_270
-                                : DISPLAY_ORIENTATION_NORMAL;
+    const enum display_orientation want = (AXS_ROTATION == 90)    ? DISPLAY_ORIENTATION_ROTATED_90
+                                          : (AXS_ROTATION == 180) ? DISPLAY_ORIENTATION_ROTATED_180
+                                          : (AXS_ROTATION == 270) ? DISPLAY_ORIENTATION_ROTATED_270
+                                                                  : DISPLAY_ORIENTATION_NORMAL;
 
     return (orientation == want) ? 0 : -ENOTSUP;
 #endif
@@ -825,21 +864,23 @@ static const struct display_driver_api axs15231b_api = {
 
 static const struct axs15231b_cfg axs15231b_cfg = {
     .mspi_bus = DEVICE_DT_GET(DT_PARENT(DT_INST(0, axs_axs15231b))),
-    .mspi_dev_id = {
-        .dev_idx = DT_REG_ADDR(DT_INST(0, axs_axs15231b)),
-    },
-    .mspi_dev_cfg = {
-        /* The child's reg is also its CE index on this controller. */
-        .ce_num = DT_REG_ADDR(DT_INST(0, axs_axs15231b)),
-        .freq = DT_INST_PROP(0, mspi_max_frequency),
-        .io_mode = AXS_MSPI_PIXELS_IO_MODE,
-        .data_rate = MSPI_DATA_RATE_SINGLE,
-        .cpp = (enum mspi_cpp_mode)DT_ENUM_IDX_OR(DT_INST(0, axs_axs15231b), mspi_cpp_mode,
-                                                   MSPI_CPP_MODE_3),
-        /* Bytes always leave MSB first on this controller. */
-        .endian = MSPI_XFER_BIG_ENDIAN,
-        .ce_polarity = MSPI_CE_ACTIVE_LOW,
-    },
+    .mspi_dev_id =
+        {
+            .dev_idx = DT_REG_ADDR(DT_INST(0, axs_axs15231b)),
+        },
+    .mspi_dev_cfg =
+        {
+            /* The child's reg is also its CE index on this controller. */
+            .ce_num = DT_REG_ADDR(DT_INST(0, axs_axs15231b)),
+            .freq = DT_INST_PROP(0, mspi_max_frequency),
+            .io_mode = AXS_MSPI_PIXELS_IO_MODE,
+            .data_rate = MSPI_DATA_RATE_SINGLE,
+            .cpp = (enum mspi_cpp_mode)DT_ENUM_IDX_OR(DT_INST(0, axs_axs15231b), mspi_cpp_mode,
+                                                      MSPI_CPP_MODE_3),
+            /* Bytes always leave MSB first on this controller. */
+            .endian = MSPI_XFER_BIG_ENDIAN,
+            .ce_polarity = MSPI_CE_ACTIVE_LOW,
+        },
     .reset = GPIO_DT_SPEC_GET_OR(DT_INST(0, axs_axs15231b), reset_gpios, {0}),
 #if AXS_HAS_BACKLIGHT
     .backlight = PWM_DT_SPEC_GET(DT_INST(0, axs_axs15231b)),

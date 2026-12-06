@@ -33,3 +33,16 @@ config AXS15231B_ROTATION_HW
 	  in axs15231b.c), leave this off - the default software route transposes
 	  each frame in the driver and is the proven path.
 
+config AXS15231B_FORCE_PIO
+	bool "Stream pixel frames CPU-fed (no GDMA) even for large payloads"
+	default n
+	depends on AXS15231B
+	help
+	  a19 bench: the driver always requests GDMA above a FIFO of pixels, but a
+	  secondary AMP image cannot serve that request for PSRAM frames - the mspi
+	  driver rejects PSRAM unless CONFIG_MSPI_ESP32_PSRAM_DMA (which needs the
+	  host-owned ESP_SPIRAM) and then bounces through internal RAM the UI image
+	  does not have: every flush fails ENOMEM and the glass keeps showing stale
+	  content. Force the PIO request so the FIFO is CPU-fed from any buffer.
+	  Slower frames, still one transaction per frame. Bench only.
+

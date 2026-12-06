@@ -902,10 +902,16 @@ int zmk_display_screen_mgr_init(void) {
     int home_idx = 0;
 
     /* Probe the store before any gif opens: its SYS_INIT runs at APPLICATION
-     * priority, which need not precede this first page build. */
-    zmk_assets_probe_early();
+     * priority, which need not precede this first page build. Builds without
+     * the asset store (e.g. the AMP UI image, where flash belongs to the host
+     * core) must still link — the seam is optional, not universal. */
+    if (IS_ENABLED(CONFIG_ZMK_ASSETS)) {
+        zmk_assets_probe_early();
+    }
 
-    zmk_ui_indev_init(); /* clickable widgets need LVGL pointer events */
+    if (!IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_SKIP_UI_INDEV)) {
+        zmk_ui_indev_init(); /* clickable widgets need LVGL pointer events */
+    }
 
     registry_collect();
     if (registry_count == 0) {

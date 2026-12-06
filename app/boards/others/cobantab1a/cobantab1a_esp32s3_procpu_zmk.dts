@@ -27,3 +27,15 @@
 &wifi {
     status = "disabled";
 };
+
+/*
+ * Settings are read in ~20k small reads at boot, and every read of an unmapped
+ * range suspends the flash cache for its duration (in the AMP build that also
+ * parks the UI core), so the settings partition is given a read window: the
+ * driver maps it once, at its own init, and serves those reads as loads. Marked
+ * here rather than in the shared partitions dtsi because only the host image
+ * may touch the MMU table.
+ */
+&storage_partition {
+    read-window;
+};
