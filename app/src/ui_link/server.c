@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * UI bus APPCPU server endpoint (a19): heartbeat, log relay to the
+ * UI bus APPCPU server endpoint: heartbeat, log relay to the
  * PROCPU console, and a fatal-error report that leaves the core parked
  * (the PROCPU image keeps USB/BLE alive and owns recovery).
  */

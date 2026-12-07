@@ -2,35 +2,11 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * a19 bench check, running on the UI core: is the fixed-address PSRAM slice real, is
- * LVGL alive here, and does the UI image carry and navigate the PRODUCT screen set?
- *
- * The link only proves `ld` put something at an address. This proves a core-1 access to that
- * address is answered, which a link map cannot show: the window is mapped by the primary image,
- * so a slice outside its mapping faults here rather than linking wrong. Read-mostly on purpose
- * — the slice overlaps nothing this image owns, so writing beyond our own scratch could damage
- * the other core's data if the address is wrong, and a test that can corrupt the thing it is
- * measuring proves nothing.
- *
- * The bench self-verifies without anyone watching the glass:
- *   screen cycle — the report loop walks every registered screen (zmk_display_screen_goto)
- *     and reports index, total and widget count per stop; a screen that failed to build shows
- *     as a missing/zero stop.
- *   touch injection — the bench indev's raw state is driven to the hit label's coordinates,
- *     pressed twice, and the CLICKED handler's counter proves the full chain
- *     (indev read -> coordinate map -> LVGL hit-test -> event callback -> label repaint).
- *
- * What each cell proves when it advances, as read by `crash` on the host core:
- *   `lvgl tick`  — LVGL's tick is running, i.e. its OS layer is live on this core
- *   `display`    — a display device exists
- *   `children`   — widgets on the active screen: the UI tree got built here
- *   `flushes`    — frames that reached the panel driver from this core
- *   `trace`      — the panel driver's last frame: stage|xfer_mode|cmd|errno
- *
- * Reported through shared memory rather than printed: this image has no console of its own (the
- * tab's uart0 leg is dead), and the ROM's printf blocks there once the FIFO has no reader, so a
- * printf-based report would stall this core's work queue and report nothing. See the cell layout
- * in crumb_shm.h.
+ * Bench check + instruments on the UI core: is the fixed-address PSRAM slice
+ * real (a link map cannot show the window is actually mapped), is LVGL alive,
+ * is the touch chain proven end to end, and what does the frame path cost.
+ * Reported through shm0 (cell layout: crumb_shm.h) — this image has no console
+ * and the ROM's printf blocks once the UART FIFO has no reader.
  */
 
 #include <zephyr/device.h>
@@ -61,18 +37,14 @@ extern char __appcpu_ext_ram_end[];
 static const uintptr_t slice_base = CONFIG_ZMK_TAB1A_APPCPU_PSRAM_VADDR;
 static const size_t slice_size = CONFIG_ZMK_TAB1A_APPCPU_PSRAM_SIZE;
 
-/* Ours alone: placed by the snippet into the same slice, so it both proves the write path and
- * cannot belong to anyone else. */
+/* Ours alone in the slice: proves the write path without risking anyone else's data. */
 static uint32_t scratch[1024] __aligned(16) Z_GENERIC_SECTION(.ext_ram.bss);
 
 BUILD_ASSERT(ARRAY_SIZE(scratch) * sizeof(uint32_t) <= 4096, "scratch is a probe, not a pool");
 
-/* This image's own slot on the shared breadcrumb page: crumb.S picks the slot the same way
- * (crumb_shm.h), because a core that writes the other core's slot reads back silence and
- * calls it a hang. `AMP_CRUMB_BASE` is a fixed address by design (crumb.S cannot read
- * devicetree) and crumb.c BUILD_ASSERTs it against the devicetree node. Without the
- * breadcrumb fabric there is no shared page to write, so the report simply stops — a bench
- * absence, never a fault.
+/* Slot on the shared breadcrumb page; crumb.S picks the same slot (crumb_shm.h) —
+ * writing the other core's slot reads back silence. AMP_CRUMB_BASE is a fixed
+ * address because crumb.S cannot read devicetree; crumb.c BUILD_ASSERTs it.
  */
 static volatile struct amp_crumb *const ui_crumb =
     (volatile struct amp_crumb *)(uintptr_t)AMP_CRUMB_SLOT_ADDR;
@@ -93,8 +65,7 @@ static uint32_t reported(unsigned int cell) {
     return ui_crumb->spare[cell];
 }
 
-/* Responsiveness bench block (see crumb_shm.h AMP_BENCH_*): a separate fixed
- * page so the crumb slot's spare[] stays what it was designed to be. */
+/* Responsiveness bench cells (AMP_BENCH_* in crumb_shm.h), on their own page. */
 static volatile struct amp_bench *const bench_cells =
     (volatile struct amp_bench *)(uintptr_t)AMP_BENCH_BASE;
 
@@ -104,7 +75,6 @@ static void bcell(unsigned int i, uint32_t value) {
     }
 }
 
-/* A failed placement is not a mystery: the value says which check, not just "something broke". */
 #define SLICE_BAD_BASE 0xe0000001U    /* placed where the Kconfig did not say */
 #define SLICE_BAD_OVERLAP 0xe0000002U /* buffers do not fit the configured slice */
 
@@ -125,9 +95,8 @@ static int slice_check(void) {
         return -ENOMEM;
     }
 
-    /* Read the whole slice, including the unused tail: an unmapped range faults here, and the
-     * fatal relay leaves the faulting address behind for `crash`. Reading cannot corrupt the
-     * other core, so this stays a safe test even when the address is wrong. */
+    /* Read the whole slice: an unmapped range faults here and the fatal relay
+     * leaves the address behind for `crash`. Reads cannot corrupt the other core. */
     for (p = (volatile const uint32_t *)start; (uintptr_t)p < end; p += 4) {
         if ((*p & 0U) != 0U) {
             mismatches++; /* the value means nothing this early; only a fault matters */
@@ -155,44 +124,37 @@ static int slice_check(void) {
 }
 
 #if DT_HAS_CHOSEN(zephyr_display)
-/* The panel this image is supposed to drive. Its init runs at POST_KERNEL; if that failed,
- * `lvgl_init` refuses to initialise LVGL at all ("Display device is not ready"), which looks
- * from outside like a memory problem. `state.init_res` is the only place the driver's own
- * error code survives, since this image has no console to log it to.
+/* `state.init_res` is the only survivor of the panel driver's init error code: no
+ * console here, and a failed init makes LVGL refuse to start, which looks like a
+ * memory problem from outside.
  */
 static const struct device *const disp_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
 static const struct device *const bus_dev = DEVICE_DT_GET(DT_PARENT(DT_CHOSEN(zephyr_display)));
 #endif
 
 #if DT_HAS_CHOSEN(zephyr_touch)
-/* Touch evidence on this core: the driver's I2C transfers must complete HERE, on the bus
- * core 0 must stay off (see bringup/tab1a-amp-procpu-periph-off.overlay), and every event
- * counts here. The counter answers "the glass is dead" vs "events flow but the screen
- * ignores them" without anyone watching the glass.
+/* Touch evidence on this core: the I2C transfers must complete HERE, on the bus
+ * core 0 stays off (bringup/tab1a-amp-procpu-periph-off.overlay).
  */
 static volatile uint32_t input_events;
 static volatile uint32_t press_count; /* touch-downs, straight off the input bus */
 
-/* Raw state the bench indev reads. The real driver writes these through the input
- * callback; the injection phase writes them directly — same variables, same read path,
- * so everything downstream of the controller is the production code path.
- */
+/* Raw state the bench indev reads: the real driver writes these through the
+ * input callback, injection writes them directly — same read path downstream. */
 static volatile int32_t bench_raw_cur_x;
 static volatile int32_t bench_raw_cur_y;
 static volatile bool bench_raw_down;
 
-/* Transitions, not a latch. The latch lost every press that began and ended
- * inside one LVGL poll window — and with the panel busy, windows were hundreds
- * of ms. One press slot and one release slot, each timestamped, survive any
- * window; a press is held until its release is seen, so drags stay drags.
+/* Transitions, not a latch: a latch loses every press that opens and closes
+ * inside one LVGL poll window — hundreds of ms when the panel is busy. A press
+ * is held until its release is seen, so drags stay drags.
  */
 static volatile bool q_down_pending;
 static volatile bool q_up_pending;
 static volatile bool q_presented;
 static volatile uint32_t q_down_cyc;
 
-/* Poll cadence as LVGL sees it: the worst gap between read_cb calls is the
- * touch-blind window, whatever its cause (render burst, blocked flush path). */
+/* Worst gap between read_cb calls = the touch-blind window, whatever its cause. */
 static uint32_t bench_last_read_cyc;
 static volatile uint32_t bench_gap_max_ms;
 static volatile uint32_t bench_gap_last_ms;
@@ -224,28 +186,21 @@ static void bench_raw_input_cb(struct input_event *evt, void *user_data) {
 
 INPUT_CALLBACK_DEFINE(NULL, bench_raw_input_cb, NULL);
 
-/* The bench pointer: LVGL rotates every indev point by the display rotation
- * (lv_display_rotate_point; ROT_90 here, set from the panel's `rotation = <90>`
- * in app/src/display/main.c), so read_cb feeds PHYSICAL portrait coordinates
- * and LVGL maps them to the landscape logical space: logical = (479 - phys_y,
- * phys_x). Raw digitizer space is portrait with small dead zones, calibrated
- * on this unit by pressing the four corners + bottom center with the RAW
- * values visible and settled by a finger on the glass: raw_x 12..310 ->
- * phys_x 0..319, raw_y 14..461 -> phys_y 0..479 (an early pass had the long
- * axis mirrored — horizontal registered flipped; note the flip lives here,
- * in the phys_y formula, because on-screen horizontal is logical_x = 479 -
- * phys_y, not the phys_x line).
+/* LVGL rotates every indev point (lv_display_rotate_point, ROT_90 from the panel's
+ * `rotation = <90>` in app/src/display/main.c), so read_cb feeds PHYSICAL portrait
+ * coordinates: logical = (479 - phys_y, phys_x). Digitizer calibration from corner
+ * presses on this unit: raw_x 12..310 -> phys_x 0..319, raw_y 14..461 -> phys_y
+ * 0..479; the horizontal flip lives in the phys_y line because on-screen horizontal
+ * is logical_x = 479 - phys_y.
  */
 static volatile uint32_t bench_read_calls;     /* read_cb invocations — LVGL polling proof */
 static volatile uint32_t inject_polls_pressed; /* read_cb polls seen PRESSED during injection */
 static volatile uint32_t inject_polls_total;
 static volatile int32_t bench_last_lx, bench_last_ly; /* what read_cb handed LVGL */
 
-/* The controller streams 'finger up' reports without a finger: every ghost
- * KEY(0) clears bench_raw_down and every ghost ABS pair overwrites the
- * coordinates, so an injection written into the raw state is erased within one
- * poll. The injected press gets its own channel - read_cb prefers it while
- * active; the production read path is untouched.
+/* The controller streams ghost finger-up reports that erase an injection from
+ * the raw state within one poll: injected presses get their own channel, which
+ * read_cb prefers while active; the production read path is untouched.
  */
 static volatile bool inject_active;
 static volatile bool inject_down;
@@ -318,19 +273,16 @@ static void bench_indev_read(lv_indev_t *indev, lv_indev_data_t *data) {
     data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
-/* Inverse of bench_indev_read, for injecting a click at a logical point. */
-/* Inverse of bench_indev_read's map (including its direction), so an injected
- * press lands where the forward map says it does — which is the point: the
- * injection exercises the same mapping a finger goes through.
- */
+/* Inverse of bench_indev_read's map (flip included): an injected press exercises
+ * the same mapping a finger goes through. */
 static void bench_raw_at_logical(int lx, int ly) {
     bench_raw_cur_y = 14 + ((479 - lx) * 447 / 479);
     bench_raw_cur_x = ly * 298 / 319 + 12;
 }
 #endif /* DT_HAS_CHOSEN(zephyr_touch) */
 
-static volatile uint32_t flush_count; /* bumped from LVGL's render thread, read here: the
-                                       * one word this file lets other threads write */
+static volatile uint32_t flush_count; /* bumped from LVGL's render thread: the one
+                                       * word here that other threads write */
 
 static void count_flush(lv_event_t *e) {
     (void)e;
@@ -340,21 +292,17 @@ static void count_flush(lv_event_t *e) {
 static void lvgl_report(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(report_work, lvgl_report);
 
-/* Panel-desync diagnostic (a19 responsiveness): the glass can sit frozen while
- * these cells show 23 fps — frames pushed fine, panel not latching them (a
- * stray in-band byte decodes as a command; errno stays 0). The host's
- * `panelrecover` bumps a request cell; here we re-init the panel and re-push
- * the shadow. The image returning proves the fault is panel-side, not content;
- * it not returning moves suspicion back onto the shadow/push path.
+/* The host's `panelrecover` bumps this request cell: re-init the panel and re-push.
+ * Frames can stream at 23 fps into a desynced panel — a stray in-band byte decodes
+ * as a command and errno stays 0. A recovering image localises the fault to the
+ * panel side.
  */
 static void recover_repaint(void *user_data) {
     lv_display_t *d = lv_display_get_default();
 
     ARG_UNUSED(user_data);
     if (d != NULL) {
-        /* Full re-render, not just a shadow re-push: if the glass still shows
-         * noise afterwards, the pixels were wrong before the bus too.
-         */
+        /* Full re-render: noise after this means pixels were wrong before the bus too. */
         lv_obj_invalidate(lv_display_get_screen_active(d));
         lv_obj_invalidate(lv_layer_top());
     }
@@ -383,23 +331,17 @@ static void panel_recover_poll(void) {
     }
 }
 
-/* A live stamp and a clickable label on LVGL's TOP layer — top survives screen
- * switches, so the glass always carries evidence and the injection target always
- * exists. A number ticking there is a frame that was built, flushed and pushed
- * over the panel bus by this core; the hit label counting is the touch chain.
- *
- * Created via lv_async_call so it runs on LVGL's own thread — LVGL tolerates
- * calls from exactly one thread, and this image has two worth of threads.
+/* Stamp + hit label on LVGL's TOP layer: survives screen switches, so the glass
+ * always carries evidence and the injection target always exists. Built via
+ * lv_async_call — LVGL tolerates calls from exactly one thread.
  */
 static lv_obj_t *stamp_label;
 static lv_obj_t *hit_button;
 static volatile uint32_t hit_count;
 
-/* Where the chain breaks, seen from the widget side: bits accumulate for every
- * LVGL event the hit label receives — PRESSED 1, RELEASED 2, CLICKED 4,
- * PRESS_LOST 8, PRESS_KEEP_ON 16, GESTURE 32. 0 = the hit-test never reached
- * the label (geometry); 1|2 without 4 = the CLICKED wiring; 1|8 = press lost
- * (a scroll or another object grabbed it).
+/* Where the chain breaks, from the widget side: PRESSED 1, RELEASED 2, CLICKED 4,
+ * PRESS_LOST 8, PRESS_KEEP_ON 16, GESTURE 32. 0 = hit-test never reached the label;
+ * 1|2 without 4 = CLICKED wiring; 1|8 = press lost (a scroll or object grabbed it).
  */
 static volatile uint32_t label_events;
 
@@ -443,9 +385,8 @@ static void hit_event_probe(lv_event_t *e) {
     }
 }
 
-/* Timing comes from LVGL's own timer (the same clock the indev is polled
- * against): the system work queue here returned a k_msleep(700) after 238 ms,
- * so sleep-based windows prove nothing about what the indev saw.
+/* Phase timing rides LVGL's own timer — the same clock the indev is polled
+ * against; the system work queue once returned a k_msleep(700) after 238 ms.
  */
 enum bench_phase {
     BENCH_CYCLE,
@@ -459,13 +400,9 @@ enum bench_phase {
     BENCH_DONE,
 };
 
-/* Action-loop self-verify (runs once, between injection rounds and the load
- * animation): each step sends one semantic UI command UP and waits for the
- * host's echo in the DOWN mirror — the exact core1->core0->core1 path the
- * screens live on. A green cell proves the whole chain, so a screen action
- * silently doing nothing cannot pass as healthy. Every send recomputes from
- * the mirror, so retries and re-runs stay correct; every step restores what
- * it changed.
+/* Action-loop self-verify: send one semantic UI command UP, assert the host's echo
+ * in the DOWN mirror — the whole core1->core0->core1 path the screens live on.
+ * Recomputed from the mirror per send; every step restores what it changed.
  */
 #define ACT_FAIL(step, observed, expected)                                                         \
     (((step) << 24) | (((observed) & 0xFFFFU) << 8) | ((expected) & 0xFFU))
@@ -573,9 +510,7 @@ static void act_finish_step(bool ok) {
     if (ok) {
         act_bits |= BIT(act_step);
     } else {
-        /* No LOG here: the UI core has no console. The cells below are the
-         * log — `crash` prints the verdict and this encoding.
-         */
+        /* No LOG here: the UI core has no console. The cells below are the log. */
         uint32_t observed = act_poll();
 
         bcell(AMP_BENCH_ACT_FAIL, ACT_FAIL(act_step, observed, act_expected));
@@ -588,11 +523,9 @@ static void act_finish_step(bool ok) {
     act_step++;
 }
 
-/* Animation phase: the pipeline can only be priced under continuous content
- * change — a still screen proves the panel is quiet, not that it is fast. A
- * 33 ms LVGL timer moves the stamp label so LVGL invalidates ~30 times/s;
- * push-rate (fps) then rides the frame path, and the injection rounds repeat
- * on top of it: a click that lands mid-push is the responsiveness verdict. */
+/* The pipeline can only be priced under continuous content change — a still
+ * screen proves the panel is quiet, not fast. A 33 ms LVGL timer invalidates
+ * ~30 times/s; the injection rounds repeat on top of it. */
 #define BENCH_ANIM_MS 10000U
 static uint32_t anim_started_ms;
 static volatile bool anim_on;
@@ -620,20 +553,17 @@ static uint32_t hits_before;
 static uint32_t press_i;
 static uint32_t cycle_id_bits; /* [3:0] goto landed on i, [11:8] find(name) rank ok */
 
-/* Bus-vs-content discriminator for a glass that shows noise even cold. Cell
- * AMP_BENCH_PAT: 0xffffffff off; 0..4 = solid colour through the full LVGL
- * route (render -> merge -> push); 0x100..0x104 = the same colour painted
- * straight into the driver's shadow and pushed, LVGL parked so the shadow
- * stays pure. Noise under the direct paint is bus or panel; clean direct
- * with noisy LVGL route is the render/merge path. Runs on the LVGL thread
- * (from the stamp timer), so touching LVGL objects here is legal.
+/* Bus-vs-content discriminator for noise even cold (AMP_BENCH_PAT): 0xffffffff off;
+ * 0..4 solid colour through the full LVGL route; 0x100..0x104 the same colour direct
+ * into the driver's shadow, LVGL parked. Noise under direct paint is bus or panel;
+ * clean direct with noisy route is the render/merge path. Runs on the LVGL thread.
  */
 #define AMP_PAT_OFF 0xFFFFFFFFU
 #define AMP_PAT_DIRECT 0x100U
 
-/* Wire-order RGB565: the frame chain carries LVGL's RGB565_SWAPPED emission
- * (pre-byte-swapped), so a plain 565 value here arrives channel-mangled.
- * Swapped: red 0xF800 -> 0x00F8, green 0x07E0 -> 0xE007, blue 0x001F -> 0xF800. */
+/* Wire-order RGB565: the frame chain carries LVGL's RGB565_SWAPPED emission, so a
+ * plain 565 value arrives channel-mangled. Swapped: F800->00F8, 07E0->E007,
+ * 001F->F800. */
 static const uint16_t pat565[] = {0x00F8, 0xE007, 0xF800, 0xFFFF, 0x0000};
 static const uint32_t pathex[] = {0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF, 0x000000};
 static lv_obj_t *pat_overlay;
@@ -649,7 +579,7 @@ static void pat_restore(void) {
     pat_active = AMP_PAT_OFF;
     anim_on = phase == BENCH_ANIM;
     if (d != NULL) {
-        /* The shadow holds pattern pixels: force a full re-render to replace them. */
+        /* the shadow holds pattern pixels: force a full re-render to replace them */
         lv_obj_invalidate(lv_display_get_screen_active(d));
         lv_obj_invalidate(lv_layer_top());
     }
@@ -676,7 +606,7 @@ static void bench_pat_tick(void) {
         return;
     }
 
-    /* Pattern owns the glass: park the load generator so nothing merges over it. */
+    /* pattern owns the glass: park the load generator so nothing merges over it */
     anim_on = false;
     pat_active = want;
 
@@ -755,9 +685,8 @@ static void bench_step(void) {
         break;
 
     case BENCH_INJECT_PRE:
-        /* A ghost may have left LVGL believing a finger is down; the injected
-         * press would then read as a drag, and a drag never fires CLICKED.
-         */
+        /* a ghost may have left LVGL believing a finger is down: the injected
+         * press would read as a drag, and a drag never fires CLICKED */
         hits_before = hit_count;
         press_i = 0;
         inject_active = false;
@@ -769,9 +698,7 @@ static void bench_step(void) {
 
     case BENCH_INJECT_PRESS:
         if (phase_ticks == 1U) {
-            /* The hit label sits at BOTTOM_MID with pad; (240, 272) is its
-             * centre in the logical 480x320 space.
-             */
+            /* hit label centre in the logical 480x320 space */
             bench_raw_at_logical(240, 272);
             inject_rx = bench_raw_cur_x;
             inject_ry = bench_raw_cur_y;
@@ -798,9 +725,7 @@ static void bench_step(void) {
         break;
 
     case BENCH_INJECT_DONE:
-        /* verdict = 0x100 | clicks landed; a cell of 0 stays "never completed"
-         * so a clean zero-land result cannot read as "still pending".
-         */
+        /* verdict = 0x100 | clicks landed: a cell of 0 stays "never completed" */
         report(AMP_SPARE_INJECT, 0x100U | (hit_count - hits_before));
         act_step = 0U;
         phase = BENCH_ACTION;
@@ -847,9 +772,7 @@ static void bench_step(void) {
     }
 
     case BENCH_ANIM:
-        /* Steady load forever; every ~10 s slip in a click round to re-prove
-         * taps land mid-animation, then return to load.
-         */
+        /* steady load; every ~10 s slip in a click round to re-prove taps land mid-push */
         if (k_uptime_get_32() - anim_started_ms > BENCH_ANIM_MS) {
             phase = BENCH_INJECT_PRE;
             phase_ticks = 0;
@@ -863,11 +786,8 @@ static void bench_step(void) {
 
 static volatile uint32_t stamp_move_ms;
 
-/* 1 Hz on the LVGL thread, with the stamp: copy the panel driver's frame-path
- * prices into the shared bench cells and compute per-window rates. µs sums
- * wrap; plain u32 diffs are wrap-safe. A window's lag cell is the age of the
- * bench's last screen move when a push completed after it — animation-to-
- * pixels, ± one in-flight frame. */
+/* 1 Hz on the LVGL thread: copy the driver's frame-path prices into the bench
+ * cells and derive per-window rates. µs sums wrap; plain u32 diffs are wrap-safe. */
 static void bench_stats_tick(void) {
     static uint32_t last_ms;
     static uint32_t last_push_n;
@@ -900,8 +820,8 @@ static void bench_stats_tick(void) {
         zmk_axs_stats.push_done_ms > stamp_move_ms) {
         uint32_t lag = zmk_axs_stats.push_done_ms - stamp_move_ms;
 
-        /* A push completing before the first post-move render even queued reads
-         * as an enormous negative wrap; nothing real takes more than seconds. */
+        /* a push completing before the post-move render even queued reads as a
+         * huge negative wrap; nothing real takes more than seconds */
         if (lag < 10000U && lag > bench_cells->cell[AMP_BENCH_LAG_MS]) {
             bcell(AMP_BENCH_LAG_MS, lag);
         }
@@ -926,7 +846,7 @@ static void stamp_tick(lv_timer_t *timer) {
         if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)) {
             bench_stats_tick();
         }
-        return; /* pattern owns the glass: stamp and phase machine stay out of it */
+        return; /* pattern owns the glass */
     }
 
     if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP)) {
@@ -971,9 +891,7 @@ static void stamp_make(void *user_data) {
     if (IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP)) {
         stamp_label = lv_label_create(top);
         lv_label_set_text(stamp_label, "core1 f0");
-        /* Explicit gray: the theme default is near-black and this image's screens
-         * paint a black background, which made the bench overlay invisible.
-         */
+        /* theme default is near-black on this image's black screens */
         lv_obj_set_style_text_color(stamp_label, lv_color_hex(0x9CA3AF), 0);
         lv_obj_align(stamp_label, LV_ALIGN_TOP_RIGHT, -4, 4);
 
@@ -981,9 +899,8 @@ static void stamp_make(void *user_data) {
         lv_label_set_text(hit_button, "touch 0");
         lv_obj_set_style_text_color(hit_button, lv_color_hex(0x9CA3AF), 0);
         lv_obj_add_flag(hit_button, LV_OBJ_FLAG_CLICKABLE);
-        /* Generous hit pad so "did the click land" is never a target-size question;
-         * faint outline so the clickable extent is visible on the glass.
-         */
+        /* generous hit pad: "did the click land" is never a target-size question;
+         * faint outline shows the clickable extent */
         lv_obj_set_style_pad_all(hit_button, 20, 0);
         lv_obj_set_style_border_width(hit_button, 1, 0);
         lv_obj_set_style_border_color(hit_button, lv_color_hex(0xFFFFFF), 0);
@@ -1024,11 +941,9 @@ static void lvgl_report(struct k_work *work) {
     disp = lv_display_get_default();
 
 #if DT_HAS_CHOSEN(zephyr_display)
-    /* Register once, and here rather than at init: LVGL creates the display object only
-     * inside lvgl_init, after this work's first possible run. A display event is the only
-     * flush signal LVGL exposes publicly, and FLUSH_FINISH fires after the flush callback
-     * returned — so a nonzero count is a frame that reached the panel driver, not merely a
-     * render attempt.
+    /* Register here, not at init: LVGL creates the display object only inside
+     * lvgl_init. FLUSH_FINISH fires after the flush callback returned, so a
+     * nonzero count is a frame that reached the panel driver, not a render attempt.
      */
     if (disp != NULL && !flush_cb_added) {
         flush_cb_added = true;
@@ -1040,9 +955,7 @@ static void lvgl_report(struct k_work *work) {
     report(AMP_SPARE_DEV_INIT, disp_dev->state->init_res);
 
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
-    /* Panel driver's last frame: [stage:8][xfer_mode:8][cmd:8][errno:8]; stage 3 =
-     * frame entered (a healthy stream), 1/2 = which call failed.
-     */
+    /* last frame: [stage:8][xfer_mode:8][cmd:8][errno:8]; stage 3 = frame entered */
     extern uint32_t zmk_axs_trace;
 
     report(AMP_SPARE_TRACE, zmk_axs_trace);
@@ -1058,9 +971,7 @@ static void lvgl_report(struct k_work *work) {
     report(AMP_SPARE_FLUSHES, flush_count);
 
 #if DT_HAS_CHOSEN(zephyr_touch)
-    /* what read_cb handed LVGL, not what LVGL stored — the split point of the
-     * bug: (last_lx, last_ly) are mine, INDEV_PX is LVGL's stored point.
-     */
+    /* read_cb's handed point vs LVGL's stored point: the split point of the bug */
     report(AMP_SPARE_TOUCH_EV, ((uint32_t)(uint16_t)bench_last_ly << 16) | (uint16_t)bench_last_lx);
     report(AMP_SPARE_PRESSES, press_count);
 
@@ -1092,27 +1003,21 @@ static void lvgl_report(struct k_work *work) {
 }
 
 static int ui_core_check(void) {
-    /* Announce presence first: a magic here with no `slice` value means the check started and
-     * faulted partway, which is a different answer from never having run at all.
-     */
+    /* magic without a slice value = the check started and faulted partway */
     report(AMP_SPARE_PROGRESS, AMP_PROGRESS_MAGIC);
 
-    /* Shared memory survives a reset; a max-style cell would otherwise carry
-     * the previous image's (or an old firmware's) worst case into this run.
-     */
+    /* shm survives reset: clear max-style cells so the last run's worst case
+     * does not carry into this one */
     if (IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
         for (unsigned int i = 0; i < ARRAY_SIZE(bench_cells->cell); i++) {
             bench_cells->cell[i] = 0U;
         }
-        /* Pattern off must be the post-reset value too: 0 is a valid request
-         * (red via the LVGL route) and must not self-arm from stale shm.
-         */
+        /* 0 is a valid pattern request (red): must not self-arm from stale shm */
         bench_cells->cell[AMP_BENCH_PAT] = 0xFFFFFFFFU;
     }
 
-    /* Deliberately not returned: an error from SYS_INIT panics the core, which would replace a
-     * verdict with a second mystery. The code lands in the `slice` cell instead.
-     */
+    /* not returned: an error from SYS_INIT panics the core; the code goes in the
+     * `slice` cell instead */
     (void)slice_check();
 
     k_work_schedule(&report_work, K_SECONDS(2));
@@ -1120,8 +1025,6 @@ static int ui_core_check(void) {
     return 0;
 }
 
-/* Must run before anything touches the slice, so a bad address is attributed to this check
- * (with the faulting address in the crash record) rather than showing up as a core stopped
- * inside someone else's init: LVGL's own init is APPLICATION/CONFIG_LV_Z_INIT_PRIORITY (90)
- * and it initialises the heap pool that lives in this slice. */
+/* Must run before anything touches the slice: LVGL's own init (APPLICATION/90)
+ * initialises the heap pool that lives here. */
 SYS_INIT(ui_core_check, POST_KERNEL, 05);

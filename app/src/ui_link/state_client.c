@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * UI state replication, PROCPU client (a19): listens to everything the
+ * UI state replication, PROCPU client: listens to everything the
  * UI image renders from and publishes it down the bus. Snapshots are
  * re-published whenever the server (re)syncs; deltas ride the existing
  * events. Screen code on the server reads the mirror through

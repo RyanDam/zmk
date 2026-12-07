@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * Wire format of the UI bus (a19). Both images of the AMP pair compile
+ * Wire format of the UI bus. Both images of the AMP pair compile
  * this header; the enums must never be reordered without bumping
  * UI_BUS_VERSION.
  */

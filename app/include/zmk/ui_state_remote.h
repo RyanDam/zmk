@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * a19 UI core state mirror. The UI image (APPCPU, CONFIG_ZMK_UI_REMOTE
+ * UI core state mirror. The UI image (APPCPU, CONFIG_ZMK_UI_REMOTE
  * + server) renders its screens from this API instead of the subsystems
  * that stay on the host core; on the host core and in single-core
  * builds every wrapper resolves to the local subsystem call, so screen

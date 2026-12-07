@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * Per-step prices of the AXS15231B frame path, for the a19 responsiveness
+ * Per-step prices of the AXS15231B frame path, for the responsiveness
  * bench (app/src/ui_link/appcpu_psram.c copies them into the AMP_BENCH_*
  * shared cells). Written by the driver only when the bench symbol is on;
  * readers take wrap-safe diffs of the *_sum cell over a window.

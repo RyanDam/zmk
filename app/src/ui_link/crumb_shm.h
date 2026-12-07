@@ -17,10 +17,9 @@
 
 #define AMP_CRUMB_SLOT_SIZE 0x80
 
-/* Which slot the image running this code owns: each records in its own so neither core
- * overwrites the other's death record. Defined here rather than per file because the assembly
- * hook and every C reader must agree — a core that reports on the other core's slot reads
- * silence and calls it a hang.
+/* Which slot this image owns: each core records in its own, and the assembly
+ * hook plus every C reader must agree — reporting on the other core's slot
+ * reads back silence and looks like a hang.
  */
 #ifdef CONFIG_SOC_ESP32S3_APPCPU
 #define AMP_CRUMB_SLOT 1
@@ -48,32 +47,22 @@
 #define AMP_CRUMB_OFF_VECBASE 0x3c
 #define AMP_CRUMB_OFF_REASON 0x40
 
-/* Which record stopped the core, and the only sign a core died here: the
- * terminal spin of the double-exception vector saves no register frame, so
- * there is no fatal-error dump to read — or Zephyr's fatal handler, whose
- * reason code is stamped into `reason` (see zmk_tab1a_crumb_reason()).
- *
- * shm0 survives a warm reset, so a record outlives the boot that wrote it: the
- * host core clears the UI core's slot (and the stage cells) before releasing it,
- * which is what makes a record here evidence about *this* boot.
+/* Which record stopped the core — the only sign a core died in the terminal
+ * spin of the double-exception vector, which saves no register frame. shm0
+ * survives warm reset, so the host clears the peer's slot before releasing it:
+ * a record here is evidence about *this* boot.
  */
 #define AMP_CRUMB_WHY_TRIPLE 0x5a1b0000
 #define AMP_CRUMB_WHY_FATAL 0x5a1b0001
-/* The kernel's fatal hook ran, but the arch hook next to it recorded no frame:
- * the core got to C, so whatever it died of was not (only) the vector path.
- */
+/* Fatal hook ran but the arch hook recorded no frame: the core got to C. */
 #define AMP_CRUMB_WHY_RELAY 0x5a1b0002
 
 /*
- * Progress cells: the UI core reporting on itself while it is still running. They exist
- * because that core has no console on this board (its uart0 leg is dead) and the ROM's
- * printf blocks there, so without them there is no way to tell "rendering" from "booted
- * and silent" short of looking at the glass. `spare` is used deliberately: a crash record
- * writes the fields above it and never these, so the report survives the fault someone is
- * watching for.
- *
- * The host clears the UI core's slot before releasing that core, so a magic here is
- * evidence about the current boot.
+ * Progress cells: the UI core reporting on itself while running — it has no
+ * console, so without these there is no telling "rendering" from "booted and
+ * silent" short of looking at the glass. Uses `spare` deliberately: a crash
+ * record writes the fields above it and never these. The host clears the
+ * slot before releasing the core, so a magic here is evidence of this boot.
  */
 #define AMP_PROGRESS_MAGIC 0x5a1b1100
 
@@ -96,12 +85,9 @@
     15 /* pointer indevs: [31]=first cb is bench, [15:12]=count, [11:0]=events (capped) */
 
 /*
- * Responsiveness bench cells (a19 perf work): the UI core's render/flush/touch
- * pipeline priced per step, written by appcpu_psram.c from the panel driver's
- * stats plus its own timers, read by the host's `crash`. A separate fixed
- * block, not more `spare` cells, because the crumb slot is exactly 0x80 bytes
- * (a 16th spare would spill into the unused third slot — fine by accident, not
- * by design) and these cells need room to grow with the measurement plan.
+ * Responsiveness bench cells: the UI core's render/flush/touch pipeline,
+ * written by appcpu_psram.c, read by the host's `crash`. Separate fixed block:
+ * the crumb slot is exactly 0x80 and these need room to grow.
  */
 #define AMP_BENCH_BASE 0x3fce56a0
 #define AMP_BENCH_MAGIC 0x5a1b2200U
@@ -171,27 +157,22 @@ struct amp_crumb {
     volatile uint32_t a0;
     volatile uint32_t a2;
     volatile uint32_t a3;
-    /* `_cpu` lives in MISC1 (zephyr/zsr.h) and is installed by the SoC's core
-     * entry; a zero here means the fault predates that, i.e. the core was not
-     * running a Zephyr context yet. `vecbase` says whether the core had its own
-     * vector table at all.
+    /* `_cpu` lives in MISC1 (zephyr/zsr.h), installed by the SoC core entry:
+     * zero here = the fault predates a Zephyr context. `vecbase` says whether
+     * the core had its own vector table.
      */
     volatile uint32_t zsr_cpu;
     volatile uint32_t vecbase;
-    /* `enum k_errors` from the kernel's fatal hook: the only field that says
-     * what the kernel made of the fault, and the one the UI bus relay carries.
-     */
+    /* `enum k_errors` from the kernel's fatal hook — the field the UI bus relay carries. */
     volatile uint32_t reason;
     volatile uint32_t spare[15];
 };
 
 /*
- * How far core 1's own startup reached, written by the entry code in
- * soc/espressif/esp32s3/soc_appcpu.c (bench patch
- * esp-port/bringup/a19-tab1a-appcpu-early.patch) before BSS exists, so the cells
- * are a fixed address rather than a symbol. A stage that never reaches
- * AMP_STAGE_ZPREP says the core died inside its own entry sequence, not in code
- * the other core woke it up to run.
+ * How far core 1's startup reached, written by the entry code before BSS
+ * exists (fixed address, not a symbol). A stage below AMP_STAGE_ZPREP = the
+ * core died inside its own entry sequence. The writer lives in a bench-only
+ * zephyr source hack, kept as a recipe in appcpu-amp-findings.md.
  *
  * Must equal the `amp_stage` reg in esp-port/bringup/tab1a-amp.overlay.
  */
@@ -211,12 +192,9 @@ struct amp_stage {
     volatile uint32_t sp;
     volatile uint32_t ps;
     volatile uint32_t zsr_cpu;
-    /* Which init entry the core was entering when it stopped, and what it
-     * thought was running: `init_fn` is the function about to be called (for a
-     * device entry, the device's own init), `init_level` is `enum init_level`,
-     * `current` is the kernel's running-thread pointer. All three zero means the
-     * core stopped outside the init sequence. Written by the bench patch
-     * esp-port/bringup/a19-tab1a-appcpu-early.patch in kernel/init.c.
+    /* Which init entry the core was entering when it stopped: `init_fn` is the
+     * function about to be called, `init_level` is `enum init_level`, `current`
+     * is the running-thread pointer. All three zero = stopped outside init.
      */
     volatile uint32_t init_fn;
     volatile uint32_t init_level;
@@ -224,12 +202,9 @@ struct amp_stage {
     volatile uint32_t init_name[5]; /* device name, packed little-endian bytes */
 };
 
-/*
- * Stamp the kernel's fatal reason into the calling core's record, for a core
- * whose fatal path is running but cannot print: the UI core's uart0 leg is dead
- * on tab-01, and the ROM's printf blocks there once its FIFO has no reader, so
- * the reason code is otherwise lost. Creates a record if the arch hook never got
- * there. Implemented in crumb.c.
+/* Stamp the kernel's fatal reason into the calling core's record, for a core
+ * whose fatal path runs but cannot print. Creates a record if the arch hook
+ * never got there. Implemented in crumb.c.
  */
 void zmk_tab1a_crumb_reason(uint32_t reason);
 

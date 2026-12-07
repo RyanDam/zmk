@@ -16,7 +16,7 @@
  * the touch driver is not compiled into it, and PWM has no consumer there — so
  * this removes only cross-image interference.
  *
- * NOT used by the stage-1 shapes (tab1a-amp, tab1a-amp-probe): core 1 there has
+ * NOT used by the stage-1 shape (tab1a-amp): core 1 there has
  * no drivers, so the host still owns everything; and never in the product
  * single-image build, where core 0 legitimately owns all of this.
  */

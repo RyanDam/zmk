@@ -217,13 +217,13 @@ static int axs15231b_mspi_io_mode(const struct device *dev, enum mspi_io_mode io
  * noise and decodes pixel bytes like 0x10 (SLEEP IN) as commands.
  */
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
-/* a19 bench: last frame event, packed [stage:8][xfer_mode:8][cmd:8][errno:8].
+/* bench: last frame event, packed [stage:8][xfer_mode:8][cmd:8][errno:8].
  * stage 3 = frame entered, 1 = I/O-mode reconfig failed, 2 = transceive failed
  * (so stage 3 with a still-failing display_write means the error came from
  * between frames: transpose or allocation). Read by app/src/ui_link. */
 uint32_t zmk_axs_trace;
 
-/* a19 bench: per-step prices of the frame path, copied to the AMP_BENCH_*
+/* bench: per-step prices of the frame path, copied to the AMP_BENCH_*
  * cells by app/src/ui_link/appcpu_psram.c. "push" counts RAMWR pixel frames of
  * at least a framebuffer (the only such writer is the panel frame path), so
  * its count is the visible-frame rate and its us-sum the bus+feed time. */
@@ -662,24 +662,20 @@ static int axs15231b_write_rotated(const struct device *dev,
 
 #if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
 /*
- * Shadow framebuffer route (a19 bench): `axs_rotate_frame` doubles as the
- * portrait shadow holding the current image. LVGL runs in partial mode; each
- * region lands here at its glass coordinates, and when LVGL marks the frame
- * complete ONE proven full-width RAMWR streams the shadow from a dedicated
- * low-priority work queue. The panel sees the identical frame shape — nothing
- * about the unproven-window protocol changes — while the flush path stops
- * holding LVGL's thread (and therefore touch polling) hostage to the transfer,
- * except for screen sweeps, which wait for their own push so full-screen motion
- * is paced by the panel instead of by LVGL's render speed.
+ * Shadow framebuffer route (bench): `axs_rotate_frame` doubles as the portrait
+ * shadow. LVGL runs partial; each region lands here at glass coordinates, and a
+ * completed frame is streamed by ONE full-width RAMWR from a low-priority work
+ * queue — the proven frame shape, without holding LVGL's thread (and touch) to
+ * the transfer. Screen sweeps wait for their own push; everything else is async.
  */
 #define AXS_PUSH_WQ_PRIO K_PRIO_PREEMPT(8)
 
 K_THREAD_STACK_DEFINE(axs_push_wq_stack, 2048);
 static struct k_work_q axs_push_wq;
 
-/* Composition (logical = (479 - phys_y, phys_x)): a logical column X lands on
- * shadow row (479 - X), and that column's h pixels (Y = ly..) are contiguous
- * in the shadow. The source walk strides the VDB pitch. */
+/* Composition (logical = (479 - phys_y, phys_x)): logical column X -> shadow row
+ * (479 - X); that column's h pixels are contiguous in the shadow, striding the
+ * VDB pitch in the source. */
 static void axs_shadow_merge(uint16_t lx, uint16_t ly, uint16_t w, uint16_t h, const uint16_t *src,
                              uint16_t pitch) {
     for (uint16_t c = 0; c < w; c++) {
@@ -698,15 +694,12 @@ static void axs_shadow_request_push(struct axs15231b_data *data) {
 }
 
 /*
- * One rendered frame has landed in the shadow: ask for it, and — when the frame
- * is a screen sweep — stay put until it is on the glass. The hold is what paces
- * a full-screen animation: the panel costs ~45 ms per 300 KB frame and LVGL
- * renders one in a fraction of that, so unheld, its frames overwrite each other
- * in the single shadow before the pusher reaches them (bench: 7 pushes per page
- * transition, ~2 legible positions, i.e. a slide that reads as a jump). Widget
- * flushes (a 108x76 tile, a pip, the dots) stay fully async — a tap must never
- * queue behind the bus — and the sweep-vs-widget gap is over an order of
- * magnitude, so the threshold is not a tuning knob.
+ * A frame landed in the shadow: ask for it, and when it covers most of the
+ * screen wait until it is on the glass. The panel costs ~45 ms per full frame
+ * and LVGL renders faster, so unheld its frames overwrite each other in the
+ * single shadow before the pusher gets there — a slide that reads as a jump.
+ * Widget flushes (a 108x76 tile) stay async: a tap must never queue behind the
+ * bus, and the sweep-vs-widget area gap is over an order of magnitude.
  */
 #define AXS_PACE_FRAME_MIN_PX ((uint32_t)AXS_WIDTH * AXS_HEIGHT * 3 / 4)
 #define AXS_PACE_TIMEOUT_MS 120U /* ~2 frames: a recovery holding the bus must not hold LVGL */
@@ -715,7 +708,7 @@ static void axs_shadow_stream(struct axs15231b_data *data, uint32_t frame_area_p
     bool pace = frame_area_px >= AXS_PACE_FRAME_MIN_PX;
 
     if (pace) {
-        /* Only a push finished after this request may release the wait. */
+        /* drain: only a push finished after this request may release the wait */
         while (k_sem_take(&data->push_idle, K_NO_WAIT) == 0) {
         }
     }
@@ -741,10 +734,9 @@ static void axs_push_handler(struct k_work *work) {
             break;
         }
 
-        /* Same transaction the full-refresh route proves: CASET re-arms the
-         * write pointer and sets the row wrap. A bare RAMWR streams cleanly
-         * into nowhere after the first (errno 0, GRAM untouched, the glass
-         * keeps showing stale pixels — a bench-learned failure). */
+        /* CASET must precede every RAMWR: it re-arms the write pointer and sets
+         * the row wrap. A bare RAMWR writes into nowhere after the first
+         * (errno 0, stale glass). */
         const uint8_t caset[4] = {0x00, 0x00, (uint8_t)((AXS_WIDTH - 1) >> 8),
                                   (uint8_t)((AXS_WIDTH - 1) & 0xFF)};
 
@@ -786,11 +778,9 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
     }
 
 #if AXS_ROTATION_SW && IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
-    /* Shadow route: every flush is placed into the PSRAM frame at glass
-     * coordinates and NOTHING goes onto the bus from here; once LVGL marks the
-     * frame complete it is streamed, with a hold for screen sweeps (see
-     * axs_shadow_stream). Bounds are the logical 480x320 box (rotation 90), so
-     * `x` spans AXS_HEIGHT and `y` AXS_WIDTH. */
+    /* Shadow route: nothing reaches the bus here; regions land in the PSRAM
+     * frame and the completed frame streams from the push lane. Bounds are the
+     * logical 480x320 box at rotation 90 — `x` spans AXS_HEIGHT, `y` AXS_WIDTH. */
     if (x == 0 && y == 0 && axs_frame_is_rotated(desc)) {
         axs_transpose_into_frame((const uint16_t *)buf, desc->pitch);
         if (!desc->frame_incomplete) {

@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * UI state replication, APPCPU server (a19): the mirror the display
+ * UI state replication, APPCPU server: the mirror the display
  * screens read when their subsystems live on the other core. Types and
  * storage live here; the accessors screens call live in
  * zmk/ui_state_remote.h. Every setter just stores — consumers poll at
@@ -30,12 +30,11 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE)
 
 /*
- * The mirror is dimensioned by the keymap THIS image compiles, not by the wire
- * maxima: both images build the same shield, so ZMK_KEYMAP_LEN and
- * ZMK_KEYMAP_LAYERS_LEN agree with what the client walks when it publishes, and
- * the tile arrays stay a render view rather than a worst-case wire capture
- * buffer. The maxima still guard the format (see protocol.h), and a keymap
- * bigger than the format is a build error rather than silently dropped tiles.
+ * The mirror is dimensioned by the keymap THIS image compiles: both images
+ * build the same shield, so the geometry agrees with what the client walks,
+ * and the tile arrays stay a render view, not a worst-case wire buffer. The
+ * format maxima still guard the wire (protocol.h); a keymap bigger than the
+ * format is a build error, never silently dropped tiles.
  */
 BUILD_ASSERT(ZMK_KEYMAP_LEN >= 1 && ZMK_KEYMAP_LEN <= UI_KEYMAP_MAX_POS);
 BUILD_ASSERT(ZMK_KEYMAP_LAYERS_LEN >= 1 && ZMK_KEYMAP_LAYERS_LEN <= UI_KEYMAP_MAX_LAYERS);
@@ -377,10 +376,9 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         if (len != sizeof(struct ui_d_pomo_snap)) {
             return true;
         }
-        /* Store only: the page renders from the wrappers at 1 Hz, and the
-         * 250 ms republish keeps the countdown live. No event raise: a
-         * mirrored phase swap must not trigger this core's engine-side
-         * listeners, and the screen needs no wake-up.
+        /* Store only: the page renders from the wrappers at 1 Hz and the
+         * 250 ms republish keeps the countdown live. No event raise — a
+         * mirrored phase swap must not run this core's engine listeners.
          */
         pomo.snap_at = k_uptime_get();
         pomo.snap = *(const struct ui_d_pomo_snap *)payload;
@@ -415,10 +413,9 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         stats.cfg = *m;
 
 #if IS_ENABLED(CONFIG_ZMK_STATS)
-        /* Feed this core's stats CONFIG through its own setter: it no-ops
-         * while unchanged, raises the change event the screen redraws on,
-         * and its settings save compiles out here (persistence is the
-         * host's). Values keep their own snapshot path, never the engine.
+        /* Feed the local stats CONFIG through its own setter: no-ops while
+         * unchanged, raises the change event the screen redraws on; its
+         * settings save compiles out here (persistence is the host's).
          */
         struct zmk_stats_config cfg = {.layout = m->layout};
 

@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * UI bus transport (a19): message-per-doorbell over the esp32 mbox
+ * UI bus transport: message-per-doorbell over the esp32 mbox
  * driver. The driver owns the payload staging (ipmmem0: 512 B per
  * direction) and its busy flag is the only flow control: exactly one
  * doorbell in flight, sender gets -EBUSY while the peer's ISR has not

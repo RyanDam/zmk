@@ -458,10 +458,9 @@ SETTINGS_STATIC_HANDLER_DEFINE(display_clock, CLOCK_SETTINGS_SUBTREE, NULL,
 
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_SERVER)
-/* Studio (the seam owner on a full image) does not exist on the UI core,
- * so the tap reclaims this seam here: tap the page to cycle the layout.
- * The local apply is immediate; the bus carries the change to the core
- * that owns settings, and its sanitized echo just confirms.
+/* Studio (the seam owner on a full image) does not exist on the UI core, so
+ * the tap reclaims it: local apply is immediate, the bus carries the change to
+ * the core that owns settings, and its sanitized echo only confirms.
  */
 ZMK_UI_WORK_DEFINE(clock_layout_work, clock_layout_work_cb) {
     struct zmk_display_clock_config next;
