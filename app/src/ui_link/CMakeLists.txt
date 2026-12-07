@@ -3,6 +3,19 @@
 
 target_sources_ifdef(CONFIG_ZMK_UI_REMOTE app PRIVATE transport.c client.c server.c flash_barrier.c)
 target_sources_ifdef(CONFIG_ZMK_UI_REMOTE_CLIENT app PRIVATE state_client.c)
+target_sources_ifdef(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL app PRIVATE rpc_tunnel.c)
+target_sources_ifdef(CONFIG_ZMK_UI_REMOTE_RPC_SERVER app PRIVATE ui_rpc_server.c)
+target_sources_ifdef(CONFIG_ZMK_UI_REMOTE_RPC_SERVER app PRIVATE
+                     ../studio/screen_subsystem.c ../studio/theme_subsystem.c)
+
+# The subsystem-handler tables the tunneled requests dispatch through.
+# These are the self-contained copies of the studio linker fragments:
+# the appcpu linker script lacks iterable_sections.h, so the stock
+# files there would emit an unexpanded macro (see the .ld comments).
+if(CONFIG_ZMK_UI_REMOTE_RPC_SERVER)
+  zephyr_linker_sources(DATA_SECTIONS rpc_server_ram_sections.ld)
+  zephyr_linker_sources(SECTIONS rpc_server_rom_sections.ld)
+endif()
 target_sources_ifdef(CONFIG_ZMK_TAB1A_CRUMB app PRIVATE crumb.c crumb.S)
 
 # The breadcrumb overrides arch-internal Xtensa hooks, whose headers are not on

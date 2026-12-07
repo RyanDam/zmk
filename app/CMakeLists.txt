@@ -169,14 +169,24 @@ add_subdirectory(src/tab1a/)
 add_subdirectory_ifdef(CONFIG_ZMK_UI_REMOTE src/ui_link)
 add_subdirectory_ifdef(CONFIG_SETTINGS src/settings/)
 
-if (CONFIG_ZMK_STUDIO_RPC)
+if (CONFIG_ZMK_STUDIO_RPC OR CONFIG_ZMK_UI_REMOTE_RPC_SERVER)
   # For some reason this is failing if run from a different sub-file.
+  # The UI image builds the same messages without the studio core: the
+  # RPC tunnel hands raw request/response bytes across the mailbox.
   list(APPEND CMAKE_MODULE_PATH ${ZEPHYR_BASE}/modules/nanopb)
 
   include(nanopb)
 
     # Turn off the default nanopb behavior
   set(NANOPB_GENERATE_CPP_STANDALONE OFF)
+
+  # The UI image serves only screen/theme RPC, but the message module's
+  # .options templates substitute this even for the unused keymap proto;
+  # the symbol is gated behind ZMK_KEYMAP_SETTINGS_STORAGE, which the UI
+  # image does not compile. Keep the value in step with app/Kconfig.
+  if (NOT DEFINED CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN)
+    set(CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN 20)
+  endif()
 
   nanopb_generate_cpp(proto_srcs proto_hdrs RELPATH ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}
                         ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/studio.proto
@@ -198,7 +208,9 @@ if (CONFIG_ZMK_STUDIO_RPC)
   target_include_directories(app PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
   target_sources(app PRIVATE ${proto_srcs} ${proto_hdrs})
 
-  add_subdirectory(src/studio)
+  if (CONFIG_ZMK_STUDIO_RPC)
+    add_subdirectory(src/studio)
+  endif()
 endif()
 
 zephyr_cc_option(-Wfatal-errors)

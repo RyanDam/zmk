@@ -15,7 +15,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define UI_BUS_VERSION 4U /* v4: ui_d_stats_cfg carries layout; clock cfg both ways */
+#define UI_BUS_VERSION                                                                             \
+    5U /* v5: RPC tunnel frames + theme persist pair (stats layout, clock cfg in v4) */
 
 /* Frame type 0 is reserved: an all-zero (never written) frame must be
  * rejected, not dispatched as a message. */
@@ -62,6 +63,8 @@ enum ui_msg_type {
     UI_T_D_ASSETS_CHANGED = 0x1C, /* {u8 generation} */
     UI_T_D_BATTERY = 0x1D,        /* struct ui_d_battery */
     UI_T_D_CLOCK_CFG = 0x1E,      /* struct ui_d_clock_cfg */
+    UI_T_D_RPC = 0x1F,            /* raw zmk.studio.Request bytes (screen/theme tunnel) */
+    UI_T_D_THEME = 0x20,          /* struct ui_d_theme (host -> server: restore persisted) */
 
     /* U: server -> client (commands, relays) */
     UI_T_U_READY = 0x40,           /* {u32 bus_ver} */
@@ -74,6 +77,8 @@ enum ui_msg_type {
     UI_T_U_SCREEN_CHANGED = 0x47,  /* struct ui_u_screen_changed */
     UI_T_U_STATS_CFG_SET = 0x48,   /* struct ui_d_stats_cfg (persist this) */
     UI_T_U_CLOCK_CFG_SET = 0x49,   /* struct ui_d_clock_cfg (persist this) */
+    UI_T_U_RPC = 0x4A,             /* raw zmk.studio.Response bytes (replies + events) */
+    UI_T_U_THEME_SET = 0x4B,       /* struct ui_d_theme (persist this) */
 };
 
 struct ui_d_ready {
@@ -191,6 +196,18 @@ struct ui_d_clock_cfg {
 struct ui_d_time_sync {
     uint32_t epoch_s;  /* CLOCK_REALTIME seconds at sync */
     int64_t uptime_ms; /* k_uptime_get() at sync */
+} __packed;
+
+/*
+ * Theme blob for the persist pair: the UI image owns the live theme
+ * (LVGL colors) but not settings storage, so its changes travel up for
+ * the host to save, and the saved copy travels down at resync. Five
+ * slots x RGB888, proto order: background, text_primary, text_secondary,
+ * accent, inactive — packed 0xRRGGBB, the same order the Studio proto
+ * and the settings blob use.
+ */
+struct ui_d_theme {
+    uint8_t rgb[15];
 } __packed;
 
 /*

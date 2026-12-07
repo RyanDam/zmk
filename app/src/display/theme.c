@@ -40,13 +40,18 @@ static void apply_fn(struct k_work *work);
 /* Static: settings load may submit before display init; a NULL handler crashes sysworkq. */
 K_WORK_DEFINE(theme_apply_work, apply_fn);
 
-static void put_color(uint8_t *dst, lv_color_t c) {
-    dst[0] = c.red;
-    dst[1] = c.green;
-    dst[2] = c.blue;
+/* The theme is packed 0x00RRGGBB (see theme.h); these helpers bridge to
+ * the 3-byte persistence blob and to the RGB888 the theme_changed event
+ * and RPC already carry as a native u32. */
+static void put_color(uint8_t *dst, uint32_t c) {
+    dst[0] = (c >> 16) & 0xFF;
+    dst[1] = (c >> 8) & 0xFF;
+    dst[2] = c & 0xFF;
 }
 
-static lv_color_t get_color(const uint8_t *src) { return lv_color_make(src[0], src[1], src[2]); }
+static uint32_t get_color(const uint8_t *src) {
+    return ((uint32_t)src[0] << 16) | ((uint32_t)src[1] << 8) | src[2];
+}
 
 static void apply_fn(struct k_work *work) {
     zmk_display_styles_apply_theme(&current_theme);
@@ -54,11 +59,11 @@ static void apply_fn(struct k_work *work) {
     lv_obj_report_style_change(NULL);
 
     raise_zmk_display_theme_changed((struct zmk_display_theme_changed){
-        .background = lv_color_to_u32(current_theme.background),
-        .text_primary = lv_color_to_u32(current_theme.text_primary),
-        .text_secondary = lv_color_to_u32(current_theme.text_secondary),
-        .accent = lv_color_to_u32(current_theme.accent),
-        .inactive = lv_color_to_u32(current_theme.inactive),
+        .background = current_theme.background,
+        .text_primary = current_theme.text_primary,
+        .text_secondary = current_theme.text_secondary,
+        .accent = current_theme.accent,
+        .inactive = current_theme.inactive,
     });
 }
 
@@ -69,11 +74,11 @@ static void theme_schedule_apply(void) {
 const struct zmk_display_theme *zmk_display_theme_get(void) { return &current_theme; }
 
 static void theme_from_defaults(void) {
-    current_theme.background = lv_color_hex(CONFIG_ZMK_DISPLAY_THEME_BACKGROUND);
-    current_theme.text_primary = lv_color_hex(CONFIG_ZMK_DISPLAY_THEME_TEXT_PRIMARY);
-    current_theme.text_secondary = lv_color_hex(CONFIG_ZMK_DISPLAY_THEME_TEXT_SECONDARY);
-    current_theme.accent = lv_color_hex(CONFIG_ZMK_DISPLAY_THEME_ACCENT);
-    current_theme.inactive = lv_color_hex(CONFIG_ZMK_DISPLAY_THEME_INACTIVE);
+    current_theme.background = CONFIG_ZMK_DISPLAY_THEME_BACKGROUND;
+    current_theme.text_primary = CONFIG_ZMK_DISPLAY_THEME_TEXT_PRIMARY;
+    current_theme.text_secondary = CONFIG_ZMK_DISPLAY_THEME_TEXT_SECONDARY;
+    current_theme.accent = CONFIG_ZMK_DISPLAY_THEME_ACCENT;
+    current_theme.inactive = CONFIG_ZMK_DISPLAY_THEME_INACTIVE;
 }
 
 #if IS_ENABLED(CONFIG_SETTINGS)
@@ -146,11 +151,11 @@ void zmk_display_theme_cycle_preset(void) {
     preset_index = (preset_index + 1) % ARRAY_SIZE(presets);
     p = &presets[preset_index];
 
-    current_theme.background = lv_color_hex(p->background);
-    current_theme.text_primary = lv_color_hex(p->text_primary);
-    current_theme.text_secondary = lv_color_hex(p->text_secondary);
-    current_theme.accent = lv_color_hex(p->accent);
-    current_theme.inactive = lv_color_hex(p->inactive);
+    current_theme.background = p->background;
+    current_theme.text_primary = p->text_primary;
+    current_theme.text_secondary = p->text_secondary;
+    current_theme.accent = p->accent;
+    current_theme.inactive = p->inactive;
 
     theme_settings_save();
     theme_schedule_apply();

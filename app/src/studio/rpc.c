@@ -24,6 +24,10 @@ LOG_MODULE_REGISTER(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 #include <zmk/studio/core.h>
 #include <zmk/studio/rpc.h>
 
+#if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
+#include "../ui_link/rpc_tunnel.h"
+#endif
+
 ZMK_EVENT_IMPL(zmk_studio_rpc_notification);
 
 static struct zmk_rpc_subsystem *find_subsystem_for_choice(uint8_t choice) {
@@ -201,7 +205,7 @@ static pb_ostream_t pb_ostream_for_tx_buf(void *user_data) {
     return stream;
 }
 
-static int send_response(const zmk_studio_Response *resp) {
+int zmk_studio_send_response(const zmk_studio_Response *resp) {
     k_mutex_lock(&rpc_transport_mutex, K_FOREVER);
 
     if (!selected_transport) {
@@ -246,6 +250,43 @@ exit:
     return 0;
 }
 
+/*
+ * Hand an already-encoded zmk.studio.Response to the transport: same SOF /
+ * escaping / EOF sequence as zmk_studio_send_response, but the payload bytes
+ * are never decoded or re-encoded. Used by the UI-link RPC tunnel to stream
+ * a peer core's replies and notifications through verbatim.
+ */
+int zmk_studio_send_response_payload(const uint8_t *payload, size_t len) {
+    int ret = 0;
+
+    k_mutex_lock(&rpc_transport_mutex, K_FOREVER);
+
+    if (!selected_transport) {
+        LOG_WRN("send_response_payload: no transport selected, dropping %zu B", len);
+        ret = -ENOTCONN;
+        goto payload_exit;
+    }
+
+    void *user_data = selected_transport->tx_user_data ? selected_transport->tx_user_data() : NULL;
+    pb_ostream_t stream = pb_ostream_for_tx_buf(user_data);
+
+    uint8_t framing_byte = FRAMING_SOF;
+    ring_buf_put(&rpc_tx_buf, &framing_byte, 1);
+    selected_transport->tx_notify(&rpc_tx_buf, 1, false, user_data);
+
+    if (!rpc_tx_buffer_write(&stream, payload, len)) {
+        ret = -EIO;
+    }
+
+    framing_byte = FRAMING_EOF;
+    ring_buf_put(&rpc_tx_buf, &framing_byte, 1);
+    selected_transport->tx_notify(&rpc_tx_buf, 1, true, user_data);
+
+payload_exit:
+    k_mutex_unlock(&rpc_transport_mutex);
+    return ret;
+}
+
 static void rpc_main(void) {
     for (;;) {
         pb_istream_t stream = pb_istream_for_rx_ring_buf();
@@ -259,14 +300,20 @@ static void rpc_main(void) {
 
         if (status) {
             LOG_INF("RPC request decoded: subsystem=%d", req.which_subsystem);
-            zmk_studio_Response resp = handle_request(&req);
+            bool tunneled = false;
+#if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
+            tunneled = zmk_ui_link_rpc_tunnel_handle(&req);
+#endif
+            if (!tunneled) {
+                zmk_studio_Response resp = handle_request(&req);
 
-            int err = send_response(&resp);
+                int err = zmk_studio_send_response(&resp);
 #if IS_ENABLED(CONFIG_THREAD_ANALYZER)
-            thread_analyzer_print(0);
+                thread_analyzer_print(0);
 #endif // IS_ENABLED(CONFIG_THREAD_ANALYZER)
-            if (err < 0) {
-                LOG_ERR("Failed to send the RPC response %d", err);
+                if (err < 0) {
+                    LOG_ERR("Failed to send the RPC response %d", err);
+                }
             }
         } else {
             LOG_DBG("Decode failed");
@@ -378,7 +425,7 @@ static int studio_rpc_listener_cb(const zmk_event_t *eh) {
         zmk_studio_Response resp = zmk_studio_Response_init_zero;
         resp.which_type = zmk_studio_Response_notification_tag;
         resp.type.notification = rpc_notify->notification;
-        send_response(&resp);
+        zmk_studio_send_response(&resp);
         return ZMK_EV_EVENT_BUBBLE;
     }
 

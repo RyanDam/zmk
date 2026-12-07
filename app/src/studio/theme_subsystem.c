@@ -11,7 +11,12 @@
  */
 
 #include <zephyr/logging/log.h>
+#if IS_ENABLED(CONFIG_ZMK_STUDIO)
 LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
+#else
+/* RPC tunnel server build: handlers without the studio core (ui_link). */
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
+#endif
 
 #include <lvgl.h>
 
@@ -32,25 +37,36 @@ ZMK_RPC_SUBSYSTEM(theme)
         .security = _security,                                                                     \
     };
 
-static void rgb_from_color(lv_color_t c, zmk_theme_Rgb *out) {
-    out->r = c.red;
-    out->g = c.green;
-    out->b = c.blue;
+static void rgb_from_color(uint32_t c, zmk_theme_Rgb *out) {
+    out->r = (c >> 16) & 0xFF;
+    out->g = (c >> 8) & 0xFF;
+    out->b = c & 0xFF;
 }
 
-static lv_color_t rgb_to_color(const zmk_theme_Rgb *in) {
-    return lv_color_make((uint8_t)CLAMP(in->r, 0u, 255u), (uint8_t)CLAMP(in->g, 0u, 255u),
-                         (uint8_t)CLAMP(in->b, 0u, 255u));
+/* Each Theme colour is an OPTIONAL message: nanopb drops it unless its
+ * has_ flag is set, so a filled Rgb with has_==false encodes to nothing
+ * and the whole reply arrives empty. */
+static void put_slot(bool *has, zmk_theme_Rgb *dst, uint32_t c) {
+    rgb_from_color(c, dst);
+    *has = true;
+}
+
+static uint32_t rgb_to_color(const zmk_theme_Rgb *in) {
+    uint32_t r = CLAMP(in->r, 0u, 255u);
+    uint32_t g = CLAMP(in->g, 0u, 255u);
+    uint32_t b = CLAMP(in->b, 0u, 255u);
+
+    return (r << 16) | (g << 8) | b;
 }
 
 static zmk_theme_Theme theme_to_proto(const struct zmk_display_theme *t) {
     zmk_theme_Theme out = zmk_theme_Theme_init_zero;
 
-    rgb_from_color(t->background, &out.background);
-    rgb_from_color(t->text_primary, &out.text_primary);
-    rgb_from_color(t->text_secondary, &out.text_secondary);
-    rgb_from_color(t->accent, &out.accent);
-    rgb_from_color(t->inactive, &out.inactive);
+    put_slot(&out.has_background, &out.background, t->background);
+    put_slot(&out.has_text_primary, &out.text_primary, t->text_primary);
+    put_slot(&out.has_text_secondary, &out.text_secondary, t->text_secondary);
+    put_slot(&out.has_accent, &out.accent, t->accent);
+    put_slot(&out.has_inactive, &out.inactive, t->inactive);
 
     return out;
 }
@@ -89,19 +105,11 @@ static int theme_event_mapper(const zmk_event_t *eh, zmk_studio_Notification *n)
 
     zmk_theme_Theme msg = zmk_theme_Theme_init_zero;
 
-    msg.background = (zmk_theme_Rgb){.r = (ev->background >> 16) & 0xFF,
-                                     .g = (ev->background >> 8) & 0xFF,
-                                     .b = ev->background & 0xFF};
-    msg.text_primary = (zmk_theme_Rgb){.r = (ev->text_primary >> 16) & 0xFF,
-                                       .g = (ev->text_primary >> 8) & 0xFF,
-                                       .b = ev->text_primary & 0xFF};
-    msg.text_secondary = (zmk_theme_Rgb){.r = (ev->text_secondary >> 16) & 0xFF,
-                                         .g = (ev->text_secondary >> 8) & 0xFF,
-                                         .b = ev->text_secondary & 0xFF};
-    msg.accent = (zmk_theme_Rgb){.r = (ev->accent >> 16) & 0xFF, .g = (ev->accent >> 8) & 0xFF,
-                                 .b = ev->accent & 0xFF};
-    msg.inactive = (zmk_theme_Rgb){.r = (ev->inactive >> 16) & 0xFF,
-                                   .g = (ev->inactive >> 8) & 0xFF, .b = ev->inactive & 0xFF};
+    put_slot(&msg.has_background, &msg.background, ev->background);
+    put_slot(&msg.has_text_primary, &msg.text_primary, ev->text_primary);
+    put_slot(&msg.has_text_secondary, &msg.text_secondary, ev->text_secondary);
+    put_slot(&msg.has_accent, &msg.accent, ev->accent);
+    put_slot(&msg.has_inactive, &msg.inactive, ev->inactive);
 
     *n = ZMK_RPC_NOTIFICATION(theme, theme_changed, msg);
     return 0;

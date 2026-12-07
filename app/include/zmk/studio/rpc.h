@@ -217,6 +217,12 @@ zmk_studio_Response zmk_rpc_subsystem_delegate_to_subs(const struct zmk_rpc_subs
                                                        const zmk_studio_Request *req,
                                                        uint8_t which_req);
 
+/* Send an already-encoded zmk.studio.Response (or Notification as the
+ * Response's type-2 member) to the selected transport, framed verbatim:
+ * no decode/encode round-trip. Used by the UI-link RPC tunnel. */
+int zmk_studio_send_response(const zmk_studio_Response *resp);
+int zmk_studio_send_response_payload(const uint8_t *payload, size_t len);
+
 struct ring_buf *zmk_rpc_get_tx_buf(void);
 struct ring_buf *zmk_rpc_get_rx_buf(void);
 void zmk_rpc_rx_notify(void);

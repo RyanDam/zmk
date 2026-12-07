@@ -13,7 +13,14 @@
  */
 
 #include <zephyr/logging/log.h>
+#if IS_ENABLED(CONFIG_ZMK_STUDIO)
 LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
+#else
+/* The UI image compiles this handler file without the studio core (RPC
+ * tunnel server): there is no zmk_studio log module registered there.
+ */
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
+#endif
 
 #include <string.h>
 

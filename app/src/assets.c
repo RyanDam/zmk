@@ -211,7 +211,10 @@ static int table_seed_builtin(void) {
  * table_lock; the flash reads inside are mutex-free by design. */
 static int probe_locked(void) {
     struct file_header header;
-    struct file_entry entries[ENTRY_MAX];
+    /* Static like commit_buf: probe_locked runs under table_lock only, and the
+     * 32-entry buffer would overflow the uploader workqueue's small stack when
+     * a commit re-probes synchronously. */
+    static struct file_entry entries[ENTRY_MAX];
     uint32_t crc_tail = 0, crc_calc;
     uint32_t count;
     bool v2;
@@ -527,7 +530,13 @@ int zmk_assets_commit_entries(const struct zmk_asset_info *entries, int n) {
     crc = crc32_ieee_update(0, (const uint8_t *)&commit_buf.header, sizeof(commit_buf.header));
     crc = crc32_ieee_update(crc, (const uint8_t *)commit_buf.entries,
                             n * sizeof(struct file_entry));
-    commit_buf.crc_tail = crc;
+    /* The manifest is transmitted compactly (header + n entries + crc), so the
+     * crc lands at HEADER_SIZE + n*ENTRY_SIZE — the first bytes of entries[n],
+     * not the struct's trailing crc_tail slot (which sits after all ENTRY_MAX
+     * entries and so only coincides when n == ENTRY_MAX). probe_locked reads the
+     * crc from that compact offset; storing it in crc_tail instead made every
+     * commit with n < ENTRY_MAX write a wrong crc and fall back to built-ins. */
+    memcpy((uint8_t *)commit_buf.entries + n * sizeof(struct file_entry), &crc, sizeof(crc));
 
     err = flash_erase(flash_dev, assets_base, SECTOR_SIZE);
     if (err != 0) {
@@ -544,6 +553,17 @@ int zmk_assets_commit_entries(const struct zmk_asset_info *entries, int n) {
     }
 
     live_gen = commit_buf.header.flags;
+
+    /* Refresh the authoritative in-memory table now, while the commit is still
+     * atomic under commit_lock. listAssets/activate/delete read this table, but
+     * before this it was only re-probed by the anim timer (display builds) and
+     * never on a no-display host core — so a list right after a commit showed
+     * the new generation but the old entries. A plain commit only rewrites the
+     * manifest and appends blobs (never moves live ones), so swapping the table
+     * here is safe for readers holding pointers; the anim tick re-probes again
+     * (idempotent). rebuild re-derives live_gen from the manifest just written. */
+    (void)assets_rebuild();
+
     k_mutex_unlock(&commit_lock);
     LOG_INF("manifest committed: generation %u, %d entries", live_gen, n);
 

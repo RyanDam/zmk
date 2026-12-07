@@ -29,6 +29,33 @@ config ZMK_UI_LINK_SHELL
 	depends on SHELL && ZMK_UI_REMOTE_CLIENT
 	default y
 
+config ZMK_STUDIO_RPC_UI_TUNNEL
+	bool "Tunnel Studio screen/theme RPC to the UI image"
+	depends on ZMK_STUDIO_RPC && ZMK_UI_REMOTE_CLIENT
+	default n
+	help
+	  The screen manager, the panel's config and the wall clock live in
+	  the APPCPU image, so this core registers no handlers for those two
+	  subsystems: the raw zmk.studio.Request bytes for screen and theme
+	  are forwarded over the UI bus and the peer's replies and
+	  notifications are streamed back to the connected Studio client
+	  verbatim. Locking stays enforced here — this core owns the lock
+	  state, and the peer's handlers run only through this door.
+	  The wall clock is mirrored into host settings, so a Studio
+	  set_time survives an AMP-pair reboot.
+
+config ZMK_UI_REMOTE_RPC_SERVER
+	bool "Serve tunneled Studio RPC on the UI image"
+	depends on ZMK_UI_REMOTE_SERVER
+	default y
+	select NANOPB
+	help
+	  Minimal zmk.studio front end for this image: decode a forwarded
+	  request, dispatch it through the subsystem handler table (the
+	  screen/theme handlers compile here, next to the screens), and
+	  stream the framed reply or notification back over the UI bus.
+	  No transports, no lock state: the host core enforces both.
+
 config ZMK_UI_CLIENT_AUTO_RESTART
 	bool "Restart the UI image when its heartbeat stops"
 	depends on ZMK_UI_REMOTE_CLIENT

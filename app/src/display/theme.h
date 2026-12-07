@@ -7,13 +7,19 @@
 #pragma once
 
 #include <lvgl.h>
+#include <stdint.h>
 
+/* The theme is an RGB888 source of truth (packed 0x00RRGGBB): Studio
+ * writes and reads back the exact 8-bit channels, and the panel's native
+ * RGB565 packing happens once, at the render boundary in styles.c.
+ * Storing lv_color_t here would make a get after a set lossy (565 cannot
+ * hold the 8-bit value the client sent). */
 struct zmk_display_theme {
-    lv_color_t background;
-    lv_color_t text_primary;
-    lv_color_t text_secondary;
-    lv_color_t accent;
-    lv_color_t inactive;
+    uint32_t background;
+    uint32_t text_primary;
+    uint32_t text_secondary;
+    uint32_t accent;
+    uint32_t inactive;
 };
 
 /* Read-only; screens should go through zmk_display_style() instead. */

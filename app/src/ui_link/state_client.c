@@ -37,6 +37,9 @@
 #include "protocol.h"
 #include "transport.h"
 #include "state.h"
+#if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
+#include "rpc_tunnel.h"
+#endif
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -182,6 +185,16 @@ static void publish_stats(void) {
 
 static void publish_time(void) {
     struct ui_d_time_sync t;
+
+#if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
+    /* A Studio set_time synced the UI core's clock: this core is the
+     * keeper of that epoch (it has the settings store), so resync must
+     * re-publish the mirrored truth, not the sim default. */
+    if (zmk_ui_link_rpc_tunnel_time_snapshot(&t)) {
+        ui_send(UI_T_D_TIME_SYNC, &t, sizeof(t));
+        return;
+    }
+#endif
 
     t.epoch_s = (uint32_t)time(NULL);
     t.uptime_ms = k_uptime_get();
@@ -368,6 +381,45 @@ static void clock_cfg_update(const struct ui_d_clock_cfg *cfg) {
 }
 #endif
 
+/*
+ * Theme persistence: the UI image owns the live theme but not flash, so
+ * every glass-side (or Studio) change arrives here to be saved, and the
+ * saved copy rides every resync back down. The 15-byte blob is opaque
+ * to this core — the layout contract lives in protocol.h.
+ */
+#define UI_THEME_SETTINGS_SUBTREE "zmk/ui/theme"
+#define UI_THEME_SETTINGS_KEY "config"
+
+static struct ui_d_theme cached_theme;
+static bool cached_theme_valid;
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+static int theme_settings_set(const char *key, size_t len, settings_read_cb read_cb,
+                              void *cb_arg) {
+    struct ui_d_theme loaded;
+    int err = zmk_settings_blob_read(key, len, read_cb, cb_arg, UI_THEME_SETTINGS_KEY, &loaded,
+                                     sizeof(loaded), "UI theme");
+
+    if (err <= 0) {
+        return err;
+    }
+
+    cached_theme = loaded;
+    cached_theme_valid = true;
+
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(ui_link_theme, UI_THEME_SETTINGS_SUBTREE, NULL,
+                               theme_settings_set, NULL, NULL);
+#endif /* CONFIG_SETTINGS */
+
+static void publish_theme(void) {
+    if (cached_theme_valid) {
+        ui_send(UI_T_D_THEME, &cached_theme, sizeof(cached_theme));
+    }
+}
+
 void zmk_ui_state_client_resync(void) {
     publish_keymap_layers();
     publish_layers();
@@ -378,6 +430,7 @@ void zmk_ui_state_client_resync(void) {
     publish_clock_cfg();
     publish_battery();
     publish_time();
+    publish_theme();
 }
 
 /* ---------------------------------------------------------------------
@@ -571,6 +624,24 @@ bool zmk_ui_state_client_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
             return true;
         }
         clock_cfg_update((const struct ui_d_clock_cfg *)payload);
+        break;
+    }
+    case UI_T_U_RPC:
+#if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
+        zmk_ui_link_rpc_tunnel_rx(payload, len);
+#endif
+        break;
+    case UI_T_U_THEME_SET: {
+        if (len != sizeof(struct ui_d_theme)) {
+            return true;
+        }
+        memcpy(&cached_theme, payload, sizeof(cached_theme));
+        cached_theme_valid = true;
+
+        if (IS_ENABLED(CONFIG_SETTINGS)) {
+            zmk_settings_blob_save(UI_THEME_SETTINGS_SUBTREE "/" UI_THEME_SETTINGS_KEY, payload,
+                                   len, "UI theme");
+        }
         break;
     }
     default:

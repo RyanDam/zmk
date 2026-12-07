@@ -679,10 +679,10 @@ const cmds = {
 
     await step("stats config round-trip + data frame -> screen", async () => {
       const before = (await rpc(await rpcClient.call("stats", "getStatsConfig", true))).getStatsConfig;
-      const next = { ...before, layout: (before.layout + 1) % 4 };
+      const next = { ...before, layout: (u32(before.layout) + 1) % 4 };
       await rpcClient.call("stats", "setStatsConfig", { config: next });
       const now = (await rpc(await rpcClient.call("stats", "getStatsConfig", true))).getStatsConfig;
-      if (now.layout !== next.layout) throw new Error("layout not persisted");
+      if (u32(now.layout) !== next.layout) throw new Error("layout not persisted");
       await rpcClient.call("stats", "setStatsConfig", { config: before }); // restore
 
       await rpcClient.call("stats", "pushStatsData", {

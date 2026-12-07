@@ -16,6 +16,9 @@
 #include "protocol.h"
 #include "state.h"
 #include "transport.h"
+#if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_RPC_SERVER)
+#include "rpc_tunnel.h"
+#endif
 #include <zmk/ui_state_remote.h>
 #include <zmk/keymap.h>
 #include <zmk/matrix.h> /* ZMK_KEYMAP_LEN: the mirror's geometry */
@@ -24,6 +27,11 @@
 #include <zmk/display/time_src.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
+#include "../display/theme.h"
+#include <zmk/event_manager.h>
+#include <zmk/events/theme_changed.h>
+#endif
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -509,6 +517,36 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
             assets_generation = payload[0];
         }
         break;
+    case UI_T_D_RPC:
+#if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_RPC_SERVER)
+        zmk_ui_link_rpc_server_rx(payload, len);
+#endif
+        break;
+    case UI_T_D_THEME: {
+        if (len != sizeof(struct ui_d_theme)) {
+            return true;
+        }
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
+        const struct ui_d_theme *m = (const struct ui_d_theme *)payload;
+        struct zmk_display_theme theme = {
+            .background = ((uint32_t)m->rgb[0] << 16) | ((uint32_t)m->rgb[1] << 8) | m->rgb[2],
+            .text_primary =
+                ((uint32_t)m->rgb[3] << 16) | ((uint32_t)m->rgb[4] << 8) | m->rgb[5],
+            .text_secondary =
+                ((uint32_t)m->rgb[6] << 16) | ((uint32_t)m->rgb[7] << 8) | m->rgb[8],
+            .accent = ((uint32_t)m->rgb[9] << 16) | ((uint32_t)m->rgb[10] << 8) | m->rgb[11],
+            .inactive =
+                ((uint32_t)m->rgb[12] << 16) | ((uint32_t)m->rgb[13] << 8) | m->rgb[14],
+        };
+
+        /* The display work queue applies it and re-raises; our own
+         * theme listener relays the same value back up, which the host
+         * re-saves unchanged. Converges, no loop: nothing re-sends down.
+         */
+        zmk_display_theme_set(&theme);
+#endif
+        break;
+    }
     default:
         return false;
     }
@@ -560,5 +598,37 @@ void zmk_ui_remote_stats_config_set(const struct zmk_stats_config *cfg) {
 void zmk_ui_remote_send_clock_cfg_set(const struct ui_d_clock_cfg *cfg) {
     ui_send(UI_T_U_CLOCK_CFG_SET, cfg, sizeof(*cfg));
 }
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
+static void pack_theme_rgb(uint32_t c, uint8_t *out) {
+    out[0] = (c >> 16) & 0xFF;
+    out[1] = (c >> 8) & 0xFF;
+    out[2] = c & 0xFF;
+}
+
+/* The live theme has no settings store on this core: every change, from
+ * wherever (glass cycle, RPC set, boot restore), goes up for the host
+ * to save. */
+static int theme_cfg_listener(const zmk_event_t *eh) {
+    const struct zmk_display_theme_changed *ev = as_zmk_display_theme_changed(eh);
+
+    if (ev) {
+        struct ui_d_theme m;
+
+        pack_theme_rgb(ev->background, &m.rgb[0]);
+        pack_theme_rgb(ev->text_primary, &m.rgb[3]);
+        pack_theme_rgb(ev->text_secondary, &m.rgb[6]);
+        pack_theme_rgb(ev->accent, &m.rgb[9]);
+        pack_theme_rgb(ev->inactive, &m.rgb[12]);
+
+        ui_send(UI_T_U_THEME_SET, &m, sizeof(m));
+    }
+
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_themecfg, theme_cfg_listener);
+ZMK_SUBSCRIPTION(ui_link_themecfg, zmk_display_theme_changed);
+#endif
 
 #endif /* CONFIG_ZMK_UI_REMOTE */

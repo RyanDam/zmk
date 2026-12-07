@@ -22,7 +22,7 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
 
     /* screen */
     lv_style_reset(&styles[ZMK_STYLE_SCREEN]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_SCREEN], t->background);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_SCREEN], lv_color_hex(t->background));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_SCREEN], LV_OPA_COVER);
     lv_style_set_border_width(&styles[ZMK_STYLE_SCREEN], 0);
     lv_style_set_pad_all(&styles[ZMK_STYLE_SCREEN], ZMK_GRID_MARGIN);
@@ -33,21 +33,21 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
         const lv_font_t *font;
         lv_color_t color;
     } texts[] = {
-        {ZMK_STYLE_TEXT_HERO_XL, &lv_font_tab1a_baijamjuree_144, t->text_primary},
-        {ZMK_STYLE_TEXT_HERO, &lv_font_tab1a_baijamjuree_72, t->text_primary},
-        {ZMK_STYLE_TEXT_HERO_ALT, &lv_font_tab1a_dmserif_48, t->text_primary},
-        {ZMK_STYLE_TEXT_SUBHERO, &lv_font_tab1a_baijamjuree_48, t->text_primary},
-        {ZMK_STYLE_TEXT_TITLE, &lv_font_tab1a_inter_28, t->text_primary},
-        {ZMK_STYLE_TEXT_TITLE_SEC, &lv_font_tab1a_inter_28, t->text_secondary},
-        {ZMK_STYLE_TEXT_BODY, &lv_font_tab1a_inter_20, t->text_primary},
-        {ZMK_STYLE_TEXT_CAPTION, &lv_font_tab1a_inter_16, t->text_secondary},
-        {ZMK_STYLE_TEXT_LAYER_NUM, &lv_font_tab1a_barlow_20, t->text_secondary},
-        {ZMK_STYLE_TEXT_TABULAR, &lv_font_tab1a_barlow_20, t->text_primary},
-        {ZMK_STYLE_TEXT_KEY_LABEL, &lv_font_tab1a_barlow_24, t->text_primary},
-        {ZMK_STYLE_TEXT_DAY, &lv_font_tab1a_barlow_24, t->text_primary},
-        {ZMK_STYLE_TEXT_DAY_DIM, &lv_font_tab1a_barlow_24, t->text_primary},
-        {ZMK_STYLE_TEXT_DAY_BOLD, &lv_font_tab1a_barlow_24, t->text_primary},
-        {ZMK_STYLE_TEXT_SECONDARY, &lv_font_tab1a_inter_20, t->text_secondary},
+        {ZMK_STYLE_TEXT_HERO_XL, &lv_font_tab1a_baijamjuree_144, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_HERO, &lv_font_tab1a_baijamjuree_72, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_HERO_ALT, &lv_font_tab1a_dmserif_48, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_SUBHERO, &lv_font_tab1a_baijamjuree_48, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_TITLE, &lv_font_tab1a_inter_28, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_TITLE_SEC, &lv_font_tab1a_inter_28, lv_color_hex(t->text_secondary)},
+        {ZMK_STYLE_TEXT_BODY, &lv_font_tab1a_inter_20, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_CAPTION, &lv_font_tab1a_inter_16, lv_color_hex(t->text_secondary)},
+        {ZMK_STYLE_TEXT_LAYER_NUM, &lv_font_tab1a_barlow_20, lv_color_hex(t->text_secondary)},
+        {ZMK_STYLE_TEXT_TABULAR, &lv_font_tab1a_barlow_20, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_KEY_LABEL, &lv_font_tab1a_barlow_24, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_DAY, &lv_font_tab1a_barlow_24, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_DAY_DIM, &lv_font_tab1a_barlow_24, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_DAY_BOLD, &lv_font_tab1a_barlow_24, lv_color_hex(t->text_primary)},
+        {ZMK_STYLE_TEXT_SECONDARY, &lv_font_tab1a_inter_20, lv_color_hex(t->text_secondary)},
         {ZMK_STYLE_TEXT_ON_ACCENT, &lv_font_tab1a_inter_20, on_accent},
     };
 
@@ -63,24 +63,24 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
     /* Fake bold: no bold face ships in the ramp, so a 1 px outline stroke in
      * the text's own colour; paint only, glyph boxes do not move. */
     lv_style_set_text_outline_stroke_width(&styles[ZMK_STYLE_TEXT_DAY_BOLD], 1);
-    lv_style_set_text_outline_stroke_color(&styles[ZMK_STYLE_TEXT_DAY_BOLD], t->text_primary);
+    lv_style_set_text_outline_stroke_color(&styles[ZMK_STYLE_TEXT_DAY_BOLD], lv_color_hex(t->text_primary));
 
     /* Index labels are always fake-bold, in their own colour (the overlay
      * below swaps both fill and stroke). */
     lv_style_set_text_outline_stroke_width(&styles[ZMK_STYLE_TEXT_LAYER_NUM], 1);
     lv_style_set_text_outline_stroke_color(&styles[ZMK_STYLE_TEXT_LAYER_NUM],
-                                           t->text_secondary);
+                                           lv_color_hex(t->text_secondary));
 
     lv_style_set_text_align(&styles[ZMK_STYLE_TEXT_KEY_LABEL], LV_TEXT_ALIGN_CENTER);
 
     /* fills */
     lv_style_reset(&styles[ZMK_STYLE_ACCENT]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_ACCENT], t->accent);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_ACCENT], lv_color_hex(t->accent));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_ACCENT], LV_OPA_COVER);
     lv_style_set_border_width(&styles[ZMK_STYLE_ACCENT], 0);
 
     lv_style_reset(&styles[ZMK_STYLE_INACTIVE]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_INACTIVE], t->inactive);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_INACTIVE], lv_color_hex(t->inactive));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_INACTIVE], LV_OPA_COVER);
     lv_style_set_border_width(&styles[ZMK_STYLE_INACTIVE], 0);
 
@@ -115,13 +115,13 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
     lv_style_set_radius(&styles[ZMK_STYLE_BAR_MAIN], LV_RADIUS_CIRCLE);
 
     lv_style_reset(&styles[ZMK_STYLE_BAR_IND]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_BAR_IND], t->accent);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_BAR_IND], lv_color_hex(t->accent));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_BAR_IND], LV_OPA_COVER);
     lv_style_set_border_width(&styles[ZMK_STYLE_BAR_IND], 0);
     lv_style_set_radius(&styles[ZMK_STYLE_BAR_IND], LV_RADIUS_CIRCLE);
 
     lv_style_reset(&styles[ZMK_STYLE_BAR_REST_IND]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_BAR_REST_IND], t->accent);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_BAR_REST_IND], lv_color_hex(t->accent));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_BAR_REST_IND], LV_OPA_40);
     lv_style_set_border_width(&styles[ZMK_STYLE_BAR_REST_IND], 0);
     lv_style_set_radius(&styles[ZMK_STYLE_BAR_REST_IND], LV_RADIUS_CIRCLE);
@@ -129,16 +129,16 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
     /* LVGL 9 draws the track on LV_PART_MAIN and the progress on
      * LV_PART_INDICATOR, both via arc_color/arc_width */
     lv_style_reset(&styles[ZMK_STYLE_RING]);
-    lv_style_set_arc_color(&styles[ZMK_STYLE_RING], t->inactive);
+    lv_style_set_arc_color(&styles[ZMK_STYLE_RING], lv_color_hex(t->inactive));
     lv_style_set_arc_width(&styles[ZMK_STYLE_RING], ZMK_GRID_UNIT + ZMK_GRID_UNIT / 2);
 
     lv_style_reset(&styles[ZMK_STYLE_RING_INDICATOR]);
-    lv_style_set_arc_color(&styles[ZMK_STYLE_RING_INDICATOR], t->accent);
+    lv_style_set_arc_color(&styles[ZMK_STYLE_RING_INDICATOR], lv_color_hex(t->accent));
     lv_style_set_arc_width(&styles[ZMK_STYLE_RING_INDICATOR], ZMK_GRID_UNIT + ZMK_GRID_UNIT / 2);
 
     /* touch targets */
     lv_style_reset(&styles[ZMK_STYLE_TOUCH]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_TOUCH], t->inactive);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_TOUCH], lv_color_hex(t->inactive));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_TOUCH], LV_OPA_COVER);
     lv_style_set_radius(&styles[ZMK_STYLE_TOUCH], ZMK_GRID_UNIT);
     lv_style_set_min_width(&styles[ZMK_STYLE_TOUCH], ZMK_GRID_TOUCH_MIN);
@@ -146,7 +146,7 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
     lv_style_set_border_width(&styles[ZMK_STYLE_TOUCH], 0);
 
     lv_style_reset(&styles[ZMK_STYLE_TOUCH_PRESSED]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_TOUCH_PRESSED], t->accent);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_TOUCH_PRESSED], lv_color_hex(t->accent));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_TOUCH_PRESSED], LV_OPA_COVER);
     lv_style_set_radius(&styles[ZMK_STYLE_TOUCH_PRESSED], ZMK_GRID_UNIT);
     lv_style_set_min_width(&styles[ZMK_STYLE_TOUCH_PRESSED], ZMK_GRID_TOUCH_MIN);
@@ -167,7 +167,7 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
     lv_style_set_border_width(&styles[ZMK_STYLE_SCRIM], 0);
 
     lv_style_reset(&styles[ZMK_STYLE_CARD]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_CARD], t->background);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_CARD], lv_color_hex(t->background));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_CARD], LV_OPA_COVER);
     lv_style_set_radius(&styles[ZMK_STYLE_CARD], ZMK_GRID_UNIT * 2);
     lv_style_set_pad_all(&styles[ZMK_STYLE_CARD], ZMK_GRID_UNIT * 2);
@@ -175,19 +175,19 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
 
     /* Tiles light while the KEY is down — event-driven, never touch-driven */
     lv_style_reset(&styles[ZMK_STYLE_KEY_TILE]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_KEY_TILE], t->inactive);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_KEY_TILE], lv_color_hex(t->inactive));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_KEY_TILE], LV_OPA_20);
     lv_style_set_radius(&styles[ZMK_STYLE_KEY_TILE], ZMK_GRID_UNIT);
     lv_style_set_border_width(&styles[ZMK_STYLE_KEY_TILE], 0);
 
     lv_style_reset(&styles[ZMK_STYLE_KEY_TILE_PRESSED]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_KEY_TILE_PRESSED], t->inactive);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_KEY_TILE_PRESSED], lv_color_hex(t->inactive));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_KEY_TILE_PRESSED], LV_OPA_COVER);
     lv_style_set_radius(&styles[ZMK_STYLE_KEY_TILE_PRESSED], ZMK_GRID_UNIT);
     lv_style_set_border_width(&styles[ZMK_STYLE_KEY_TILE_PRESSED], 0);
 
     lv_style_reset(&styles[ZMK_STYLE_LAYER_DOT]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_LAYER_DOT], t->text_primary);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_LAYER_DOT], lv_color_hex(t->text_primary));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_LAYER_DOT], LV_OPA_10);
     lv_style_set_width(&styles[ZMK_STYLE_LAYER_DOT], ZMK_GRID_UNIT * 6);
     lv_style_set_height(&styles[ZMK_STYLE_LAYER_DOT], ZMK_GRID_UNIT * 4);
@@ -195,18 +195,18 @@ void zmk_display_styles_apply_theme(const struct zmk_display_theme *t) {
     lv_style_set_border_width(&styles[ZMK_STYLE_LAYER_DOT], 0);
 
     lv_style_reset(&styles[ZMK_STYLE_TEXT_LAYER_NUM_ON]);
-    lv_style_set_text_color(&styles[ZMK_STYLE_TEXT_LAYER_NUM_ON], t->text_primary);
+    lv_style_set_text_color(&styles[ZMK_STYLE_TEXT_LAYER_NUM_ON], lv_color_hex(t->text_primary));
     lv_style_set_text_outline_stroke_width(&styles[ZMK_STYLE_TEXT_LAYER_NUM_ON], 1);
     lv_style_set_text_outline_stroke_color(&styles[ZMK_STYLE_TEXT_LAYER_NUM_ON],
-                                           t->text_primary);
+                                           lv_color_hex(t->text_primary));
 
     /* Pip states are style toggles added on top of LAYER_DOT: later wins */
     lv_style_reset(&styles[ZMK_STYLE_LAYER_DOT_ACTIVE]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_LAYER_DOT_ACTIVE], t->text_primary);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_LAYER_DOT_ACTIVE], lv_color_hex(t->text_primary));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_LAYER_DOT_ACTIVE], LV_OPA_50);
 
     lv_style_reset(&styles[ZMK_STYLE_LAYER_DOT_PRESSED]);
-    lv_style_set_bg_color(&styles[ZMK_STYLE_LAYER_DOT_PRESSED], t->inactive);
+    lv_style_set_bg_color(&styles[ZMK_STYLE_LAYER_DOT_PRESSED], lv_color_hex(t->inactive));
     lv_style_set_bg_opa(&styles[ZMK_STYLE_LAYER_DOT_PRESSED], LV_OPA_COVER);
 }
 
