@@ -246,12 +246,18 @@ static void publish_display_cfg(void) {
 
 static void publish_battery(void) {
     struct ui_d_battery b = {.level = 0xFF, .charging = 0};
-    uint8_t level = zmk_battery_state_of_charge();
+    /* 0xFF stays on the wire when this image has no battery service: ZMK
+     * gates battery reporting behind ZMK_BLE's imply, so a BLE-less build
+     * (e.g. the wired-USB bench host) does not link zmk_battery.c at all.
+     */
+    if (IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)) {
+        uint8_t level = zmk_battery_state_of_charge();
 
-    if (level <= 100U) {
-        b.level = level;
+        if (level <= 100U) {
+            b.level = level;
+        }
+        b.charging = zmk_usb_is_powered() ? 1 : 0;
     }
-    b.charging = zmk_usb_is_powered() ? 1 : 0;
     ui_send(UI_T_D_BATTERY, &b, sizeof(b));
 }
 
