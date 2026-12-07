@@ -1556,3 +1556,46 @@ fetch a vector from bytes PM writes. Check it in isolation first: the APPCPU reg
 has no `rtc_slow_seg`, so either that section should not be placed for an APPCPU image at
 all, or the block's first 0x400 bytes must be reserved for vectors before anything else
 lands there. This is the class of bug that reads as random memory corruption.
+
+## Studio RPC on the AMP rig (2026-12-07) — a wired-USB host shape, and two Kconfig traps
+
+Goal: test ZMK Studio's RPC against the AMP pair. Studio needs the USB
+device stack (HID + the product's "ZMK Studio RPC" CDC on DWC2 OTG), which
+every AMP host shape so far left off. The shape is now a bench target:
+`./build.sh tab1a-amp-usb` + `./flash.sh tab1a-amp-usb` — the shadow-glass
+pair with a host built from `tab1a-amp-usbon.conf` into its own dir, so the
+console pair stays intact and separately flashable.
+
+**Budget (measured, this host shape = macros8 + 32 K heap levers, 280 KB
+region):** composite with BLE still on: `dram0_0_seg` 263032 B = 91.74%.
+BLE off: 197952 B = 69.04% — **BLE costs 65080 B of `.dram0.bss`** and off
+is a decision, not a necessity here (the stage-1 host without the levers
+overflowed by ~3816 B; that measurement predates the levers). USB composite
+FLASH cost: host image 609620 B.
+
+**Trap 1 — `CONFIG_BT=n` is silently overruled.** The shield conf ships
+`CONFIG_ZMK_BLE=y` and `ZMK_BLE` `select BT` (app/Kconfig:178): the fragment
+looked effective and the generated `.config` said `CONFIG_BT=y` anyway. Kill
+it at the backend (`CONFIG_ZMK_BLE=n`); the Studio BLE transport follows it
+(`depends on ZMK_BLE`).
+
+**Trap 2 — BLE-off silently kills the UI bus battery publisher.** ZMK gates
+battery reporting only via `ZMK_BLE`'s `imply ZMK_BATTERY_REPORTING`
+(app/Kconfig:187) — no other enabler on this board. BLE off ⇒ `battery.c`
+leaves the build ⇒ `state_client.c`'s unconditional `zmk_battery_state_of_charge()`
+call **fails the link**. Fixed two ways: the fragment enables battery
+reporting explicitly (the glass renders that frame), and `publish_battery()`
+now guards on `IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)` and sends the
+format's own unknown-level value (0xFF, which the mirror already initializes
+to) — a BLE-less host shape may exist again, and the bus must not decide
+that for the linker.
+
+Runtime, on the bench: composite enumerates as `CB3A:CB1A "Coban Tab 1A"` —
+HID keyboard bound (`PrimaryUsagePage 1 / PrimaryUsage 6`) and the Studio
+CDC at `/dev/cu.usbmodemC49E7E3B87A42`; the USJ console port is gone once
+the device stack takes the pads (one port, one personality — §bench console
+in reverse). Flashing this shape: attach at reset still lands in ROM (pads
+revert), but a *running* app holding the CDC needs BOOT+RST first, exactly
+like the product shape (runbook §b06, §Flashing a tab1a whose app already
+owns the USB-C port). Post-session verdicts: reflash `tab1a-amp` and
+`settings get` (NVS survives).

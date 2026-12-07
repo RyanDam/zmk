@@ -254,6 +254,27 @@ fallback: `esp-port/patches/0007-*`, then rebuild); enumerates but no RPC
 → endpoint didn't switch to USB (`zmk endpoint select usb` to isolate);
 CDC port appears then vanishes on suspend → §5 walk item 5.
 
+## Studio RPC on the AMP pair (2026-12-07)
+
+Same USB topology as §b06 (composite on GPIO19/20 → DWC2, pads revert at
+any reset), but it's the AMP host talking: `./build.sh tab1a-amp-usb` +
+`./flash.sh tab1a-amp-usb` flash the shadow pair with the host's device
+stack on (`bringup/tab1a-amp-usbon.conf`). What changes vs every other AMP
+shape: **no console after boot** (the composite owns the port — early logs
+still stream on the USJ node until hand-off), BLE off, and the verdicts are
+visual: connect Studio (studio.zmk.dev, Chrome) to the "ZMK Studio RPC" CDC
+(`/dev/cu.usbmodem…`) and every layer/pomodoro/stats edit must show up on
+the glass **live** — that mirror is core 1 reading the UI bus, which is the
+thing under test. Taps still act back up the bus, and each edit is a real
+NVS write on core 0 while core 1 XIPs — the flash barrier's studio session.
+
+Back to the instrumented pair afterwards: hold BOOT, tap RST (download mode
+`303A:1001`, §Flashing a tab1a whose app already owns the USB-C port),
+`./flash.sh tab1a-amp`, then `settings get` the changed keys — the settings
+survived in NVS even though no console was listening. Budget, the two Kconfig
+traps (BT `select`-back, battery `imply`) and the runtime proof:
+`appcpu-amp-findings.md` §"Studio RPC on the AMP rig".
+
 ## USB-TTL bench dongles (P1 console + remote BOOT/EN)
 
 The section below leans on a USB-TTL dongle for remote BOOT/EN and the P1 UART0
