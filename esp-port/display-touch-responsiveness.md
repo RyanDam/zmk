@@ -8,17 +8,22 @@ is the map of the running system.
 
 **§§0–6 describe the system as it was measured first; §7 records the fix that
 was then built and bench-verified** (shadow framebuffer + partial rendering +
-async push + a leaner PIO feed): **22–23 fps sustained, taps never lost, touch
-never blocked by a push** — glass-verified, after the shadow route shipped with
-a bug that kept it invisible on the glass for a day (§7.6 — read it before
-trusting any display metric). Read §7 for the current state of the code.
+async push + a leaner PIO feed, and later panel-paced screen sweeps, §7.7):
+**22–23 fps sustained, taps never lost, touch never blocked by a push** —
+glass-verified, after the shadow route shipped with a bug that kept it invisible
+on the glass for a day (§7.6 — read it before trusting any display metric).
+Read §7 for the current state of the code.
 
 ## 0. TL;DR
 
-- **Everything you see and touch runs on core 1.** The UI image owns LVGL, the
-  panel, the touch controller and the backlight. Core 0 runs the normal ZMK
-  firmware and owns flash, PSRAM bring-up, USB/console and the mailbox "UI bus"
-  (proven, but not yet a screen's data source).
+- **Everything you see and touch runs on core 1 — in the stage-2 shape this doc
+  measures (`tab1a-amp-ui` / `tab1a-amp-shadow`).** The UI image owns LVGL, the
+  panel, the touch controller and the backlight. (Touch on **core 0** is correct
+  for two other shapes: the product single-image build, and the stage-1
+  `tab1a-amp` pair where the UI image had no drivers at all.) Core 0 runs the
+  normal ZMK firmware and owns flash, PSRAM bring-up, USB/console and the
+  mailbox "UI bus" — which is now the screens' data source: they render from
+  its mirror and send their actions back over it.
 - **The screen feels slow because every update is a whole-screen job.** LVGL is
   in full-refresh mode with two full framebuffers: any change — a button
   highlight, one digit of the clock — redraws all 153,600 pixels and pushes all
@@ -60,13 +65,16 @@ partition).
 | PSRAM bring-up (`CONFIG_ESP_SPIRAM=y`, 8 MB octal @80 MHz) | **yes** | no — core 1 uses a fixed 2 MB slice at `0x3c200000` with its own MMU mapping |
 | Assets (`CONFIG_ZMK_ASSETS`) | yes | off (`assets.c` binds the flash controller, which is core 0's) |
 | Console (USB-JTAG) | **yes** — core 1 prints nothing; its state is exported through shared cells read by `crash` | no |
-| Mailbox UI bus (`ui_link`) | client (READY/POSITION/LAYER/KEYMAP/BATTERY/… proven 582/582 frames) | server; **screens do not consume it yet** — they build from core-1-local state |
+| Mailbox UI bus (`ui_link`) | client (READY/POSITION/LAYER/KEYMAP/BATTERY/… proven 582/582 frames) | server; the screens render from its mirror (pips, clock, pomodoro, stats) and send their actions back up — the loop self-verifies (`crash` → `actions 0x8f`) |
 
 Peripherals the UI core owns are **hard-disabled in the host's devicetree**
 (`esp-port/bringup/tab1a-amp-procpu-periph-off.overlay`): on ESP32-S3 interrupt
 sources route per core through a matrix both images would program, and whichever
 ISR runs first consumes the one shared status register — bench-proven for the
-panel's bus, so `i2c0`/`ledc0` exist in exactly one image.
+panel's bus, so `i2c0`/`ledc0` exist in exactly one image. That split is stage 2:
+the stage-1 `tab1a-amp` pair passes this overlay to neither image (core 1 has no
+drivers there, so the host keeps panel + touch), and in the product single-image
+build core 0 owns all of it.
 
 ```mermaid
 flowchart TB
@@ -239,8 +247,9 @@ display path in two distinct ways:
   product build pays it too, just with DMA feeding.
 
 The mailbox UI bus itself costs nothing measurable (heartbeat PING/PONG plus
-small state frames) — but note it currently carries host state that **no screen
-reads yet**; wiring it (and the host→core-1 assets seam) is stage-2 work.
+small state frames). It now feeds the screens — they render from its mirror —
+and carries their actions back to the host; the assets seam (host→core-1
+images) is the part still open.
 
 ## 6. What would make it feel fast, ranked
 
@@ -252,7 +261,7 @@ reads yet**; wiring it (and the host→core-1 assets seam) is stage-2 work.
 | 4 | open: **fix APPCPU interrupt delivery** (intc core-id indexing, findings §"Why interrupt mode timed out") then re-enable `CONFIG_MSPI_ESP32_INTERRUPT` | flush thread sleeps instead of spinning core 1; prerequisite for shipping shape | driver/board work, bench loop |
 | 5 | ✅ **done (§7): queue touch transitions in the indev** (counted down/up pairs instead of a latched snapshot) | blind windows stop swallowing taps even at today's frame rate | small; also belongs in the product glue review |
 | 6 | **Ghost-stream filtering in the AXS driver** (pressure/plausibility, the existing freeze/reset logic as anchor) | removes phantom press churn that eats real clicks | bench-observable; needs ghost replay data (already logged) |
-| 7 | **Strip the bench instruments** (stamp repaint, cycle machine) for the final pair | stops the guaranteed 1 Hz full-frame flush | the current instruments are the self-verification harness — keep until the product AMP shape lands |
+| 7 | ✅ **done differently: the active instruments went opt-in.** Stamp overlay, screen cycle, click injection and the action self-verify live behind `CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP` (default n; `tab1a-appcpu-bench-machine.conf` re-arms them), and the one-shot measuring tools (P0.5/WP1 probes, bisect ladder, estimator scripts) are deleted with their findings kept | a bench image is a touchable device, not a click simulator | the passive instruments (`crash`, `benchpat`, `panelrecover`, frame cells) stay in every bench build |
 | 8 | **Shipping-architecture decision (WP2)**: either core 1 becomes DMA-native (give the UI image PSRAM/DMA reach) or core 1 renders and a **doorbell** tells core 0 (which owns PSRAM+DMA+IRQ) to flush the PSRAM-slice frame over its fast path | ~60 ms-class frames either way; the doorbell option reuses everything core 0 already has proven | mailbox carries a pointer, not pixels (300 KB over mbox is out); ownership split is WP2's call |
 
 One honest caveat on shipping: the current shape (PIO, poll, full-refresh,
@@ -299,7 +308,7 @@ lines — cells defined in `app/src/ui_link/crumb_shm.h`, printed by
    survives it (press held until its release is seen, so drags stay drags).
    Ghost releases (the phantom stream, §3) are dropped when nothing was pressed.
 4. **Leaner PIO feed** (`patches/0019-drivers-mspi-esp32-lean-pio-tx-feed`,
-   zephyr driver, ours to upstream). A frame is 4,500 pieces of 64 bytes on
+   zephyr driver, ours to upstream). A frame is 4,800 pieces of 64 bytes on
    this path (no GDMA in the UI image — see 7.4); the generic loop re-ran a
    full per-piece reconfiguration that cost ~4× the piece's own 3.2 µs of bus.
    The TX-only stream programs only what changes per piece and polls the
@@ -414,7 +423,8 @@ fine.
 
 **Timeline:** shadow builds reported healthy fps until the user asked why the
 "screen froze" — really snow. A reflash-era experiment (fractional 26 MHz clock,
-never valid: only integer dividers of 240 MHz — the bisect fragments say so now)
+never valid: 240 MHz admits integer dividers only — recorded by the bisect
+fragments since retired)
 and a wrong "the panel is hurt" hypothesis burned the afternoon until
 `benchpat dred` — painting solid red directly into the shadow and pushing it —
 still produced static from **readback-verified** red bytes. That exonerated
@@ -459,17 +469,43 @@ Known minor left open: the crumb `spare[]` array is 15 cells while
 `AMP_SPARE_INDEV_DIAG` is 15 (pre-existing committed; spills into the unused
 third crumb slot — flagged, not touched, mid-incident).
 
+## 7.7 Screen sweeps need frame pacing (2026-12-07, commit `40c251d6`)
+
+A page swipe rendered as a jump: page A, then page B, no slide — while taps
+stayed crisp. The cause was §7's own async push: the synchronous route had
+paced LVGL implicitly (the flush blocked until the panel was done), and once
+flushes returned after a ≤4.5 ms merge, LVGL rendered the 250 ms transition
+~4× faster than the 45 ms full-frame stream. The shadow is one buffer, so each
+newer position overwrote one the pusher had not read yet. Measured with the
+frame cells: **7 full-frame pushes per transition, ~6 band merges each, ~2
+legible positions** — and no cross-core transfer was involved at all (the host
+image carries no display/LVGL config whatsoever; paging lives entirely on
+core 1).
+
+Fix in `axs15231b.c`: the flush lane accumulates each frame's area and, when a
+frame covers ≥3/4 of the screen, waits for the pusher to exit its loop idle
+(`push_idle`, bounded 120 ms) before returning — so full-screen motion is paced
+by the panel. Smaller flushes stay fully async: the largest widget sits 15×
+under the threshold, so taps, pips and the dots keep the ≤4.5 ms path.
+Glass-verified with a finger: swipes slide, taps unchanged.
 
 ## 8. Reproducing the evidence
 
 ```sh
 ./build.sh tab1a-amp-shadow && ./flash.sh tab1a-amp --port /dev/cu.usbmodem83101
 # before-state pair:  ./build.sh tab1a-amp-ui   (same bench, full-refresh + sync push)
-# GLASS FIRST: power-cycle the board, watch the animation, then
+# GLASS FIRST: power-cycle the board, swipe a page by hand (it slides, §7.7),
+# then tap a tile (the screens act over the bus, §1), then
 #   benchpat dred    -> solid red (not blue: wire-order 565; not snow: CASET re-arms)
 #   benchpat off     -> bench resumes; the numbers below finally mean photons
 cd zmk && .venv/bin/python esp-port/bringup/tab1a-usj-bootlog.py -w 2 -t 14 --prime -s "crash" -s "crash"
 ```
+
+The default bench image is passive (touch it, don't simulate it). The
+screen-cycle / injection lines below need the bench machine re-armed with
+`esp-port/bringup/tab1a-appcpu-bench-machine.conf` (extra conf for the UI
+image — recipe: `bringup/README.md`); with the machine on, `crash` also prints
+the action-loop verdict (`actions 0x8f: …`).
 
 ```
 screen cycle: last stop 3 of 4 | screens visited 0f, registry order ok 0f
