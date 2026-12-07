@@ -5,28 +5,14 @@
  * AMP crash breadcrumb: read a core's death back from the core that has a
  * console.
  *
- * The UI image on core 1 dies where no C code can see it. The fault relay in
- * server.c (`k_sys_fatal_error_handler` → UI_T_U_FAULT) never runs for it, which
- * is itself the finding: core 1 is not in a Zephyr fatal handler, it is parked in
- * the double-exception vector's terminal spin — a first exception whose own
- * handling faulted again, so no frame was saved and nothing was printed. Its
- * console is uart0, and on tab-01 the GPIO43/44 leg carrying uart0 is dead both
- * ways, so the crash is invisible: `ui status` just says `server: offline`.
+ * A dead UI core is parked in the double-exception vector's terminal spin —
+ * no register frame, no fatal dump — and its uart0 leg is dead on this board,
+ * so nothing it prints survives. crumb.S writes AMP_CRUMB_WHY_TRIPLE from that
+ * spin; the arch fatal path, which has a full save area, writes
+ * AMP_CRUMB_WHY_FATAL. Triple-only means it died before C ever ran. shm0 is
+ * uncached SRAM: plain volatile stores are coherent across cores.
  *
- * Two records can be left in shm0 (uncached internal SRAM, so plain volatile
- * stores are coherent across cores without a cache flush), one per core:
- *
- *   - AMP_CRUMB_WHY_TRIPLE, written by crumb.S at the terminal spin;
- *   - AMP_CRUMB_WHY_FATAL, written here from the arch's fatal path, which has a
- *     full base save area and therefore the ordinary `printk`-style fields.
- *
- * Which one appears is the diagnosis: triple fault only means core 1 died before
- * C ever ran (vector entry, window spill, or an address that cannot be fetched);
- * a fatal record means a normal Zephyr fatal error, whose reason code already
- * reaches the host core over the UI bus.
- *
- * Bench instrument: `CONFIG_ZMK_TAB1A_CRUMB` defaults to n, is enabled only by
- * the bringup fragments, and costs one 64 B slot per core of shm0.
+ * Bench instrument: CONFIG_ZMK_TAB1A_CRUMB defaults to n; one 64 B slot per core.
  */
 
 #include <zephyr/devicetree.h>
@@ -153,16 +139,14 @@ IRAM_ATTR void zmk_tab1a_crumb_reason(uint32_t reason) {
 
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_CLIENT)
 
-/* EXCCAUSE names as the core defines them (hal/espressif
- * components/xtensa/include/xtensa/xtensa_core_bits.h); only the ones this core
- * can report, and only the meaning that matters on a bench readout.
+/* EXCCAUSE names (hal/espressif xtensa_core_bits.h): only what this core can
+ * report, and only the meaning that matters on the bench.
  */
 #if IS_ENABLED(CONFIG_SHELL)
 
-/* Everything below is the reporting half of the instrument: `crash` is typed on
- * the host core's console, which is the only image with one (the tab has a
- * single internal USB PHY and the UI image must not fight core 0 for it). The
- * writer above is compiled into both images.
+/* Reporting half: `crash` is typed on the host core, the only image with a
+ * console (one internal USB PHY; the UI image must not fight core 0 for it).
+ * The writer above is compiled into both images.
  */
 
 static const char *const cause_names[] = {
@@ -410,7 +394,7 @@ static int cmd_panelrecover(const struct shell *sh, size_t argc, char **argv) {
     return 0;
 }
 
-SHELL_CMD_REGISTER(panelrecover, NULL, "a19 bench: force panel re-init + shadow re-push",
+SHELL_CMD_REGISTER(panelrecover, NULL, "bench: force panel re-init + shadow re-push",
                    cmd_panelrecover);
 
 /* Bus-vs-content discriminator: see AMP_BENCH_PAT in crumb_shm.h. The UI core
@@ -449,7 +433,7 @@ static int cmd_benchpat(const struct shell *sh, size_t argc, char **argv) {
     return -EINVAL;
 }
 
-SHELL_CMD_REGISTER(benchpat, NULL, "a19 bench: solid colour — n=LVGL route, d*=driver-direct",
+SHELL_CMD_REGISTER(benchpat, NULL, "bench: solid colour — n=LVGL route, d*=driver-direct",
                    cmd_benchpat);
 
 static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
@@ -467,7 +451,7 @@ static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     return 0;
 }
 
-SHELL_CMD_REGISTER(crash, NULL, "a19: crash breadcrumb of both cores", cmd_crash);
+SHELL_CMD_REGISTER(crash, NULL, "crash breadcrumb of both cores", cmd_crash);
 
 #endif /* CONFIG_SHELL */
 

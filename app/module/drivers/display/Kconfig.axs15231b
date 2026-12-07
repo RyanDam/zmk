@@ -38,7 +38,7 @@ config AXS15231B_SHADOW_FB
 	default n
 	depends on AXS15231B
 	help
-	  a19 bench: lets LVGL run in partial mode even though the panel ignores
+	  Bench only: lets LVGL run in partial mode even though the panel ignores
 	  RASET and only ever accepts a full-width frame from row 0. Each partial
 	  flush is transposed into the driver's portrait PSRAM frame (the shadow)
 	  and, once LVGL marks the frame complete, ONE full RAMWR streams the
@@ -53,7 +53,7 @@ config AXS15231B_FORCE_PIO
 	default n
 	depends on AXS15231B
 	help
-	  a19 bench: the driver always requests GDMA above a FIFO of pixels, but a
+	  Bench only: the driver always requests GDMA above a FIFO of pixels, but a
 	  secondary AMP image cannot serve that request for PSRAM frames - the mspi
 	  driver rejects PSRAM unless CONFIG_MSPI_ESP32_PSRAM_DMA (which needs the
 	  host-owned ESP_SPIRAM) and then bounces through internal RAM the UI image

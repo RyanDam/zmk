@@ -22,7 +22,7 @@ lines), not here.
 
   tab1a-usj-bootlog.py                     # listen for a while
   tab1a-usj-bootlog.py -w 6 -s crash -s "ui status"
-  tab1a-usj-bootlog.py -t 60 -s 8:ui_psram -s 20:"ui_psram f" -s 40:crash
+  tab1a-usj-bootlog.py -t 60 -s 8:crash -s 20:"benchpat 3" -s 40:crash
   tab1a-usj-bootlog.py -t 30 --mark        # annotate every gap in the stream
 """
 
@@ -123,7 +123,7 @@ def main():
     ap.add_argument("-s", "--send", action="append", default=[],
                     help="shell command to run (repeatable); prefix with SECONDS: to send "
                          "it that long after the first console byte, so one run can drive "
-                         "a staged bench sequence (-s 8:ui_psram -s 30:'ui_psram f')")
+                         "a staged bench sequence (-s 8:crash -s 30:'benchpat 3')")
     ap.add_argument("--at", type=float, default=6.0,
                     help="seconds after the first console byte before sending")
     ap.add_argument("--mark", action="store_true",

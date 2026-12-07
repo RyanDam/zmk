@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * Internal API of the UI bus (a19) — see transport.c.
+ * Internal API of the UI bus — see transport.c.
  */
 
 #ifndef ZMK_UI_LINK_TRANSPORT_H
@@ -68,24 +68,6 @@ void zmk_ui_flash_barrier_install(void);
  * state again rather than leave the peer showing a stale snapshot.
  */
 bool zmk_ui_flash_barrier_missed_ops(void);
-
-/*
- * What the flash ops so far have cost both cores (a19 G2). A PROCPU flash op is
- * paid for twice: this core cannot use the bus, and the UI core cannot run XIP.
- * Each core times what only it can see, so the two totals are independent
- * evidence. Counts CPU cycles converted to ms at the CPU's own tick rate.
- * Returns false when this build has no barrier.
- */
-struct ui_flash_ops {
-    uint32_t ops;
-    uint32_t op_ms_total;   /* this core: summed pause..resume spans  */
-    uint32_t op_ms_max;     /*         longest single op              */
-    uint32_t parked_ms_max; /* peer: longest single park              */
-    uint32_t parked_ms_total;
-    bool skip; /* the peer stopped being parkable; ops are unprotected */
-};
-
-bool zmk_ui_flash_barrier_stats(struct ui_flash_ops *out);
 
 /*
  * Send one message (<= UI_MSG_MAX payload). Returns 0 once the message

@@ -79,13 +79,4 @@
 		compatible = "mmio-sram";
 		reg = <0x3fce5640 0x60>;
 	};
-
-	/* a19 P0.5 PSRAM-on-core-1 probe (app/src/ui_link/psram_probe.c): its own
-	 * slot rather than a slice of the barrier block, so the two instruments
-	 * cannot grow into each other.
-	 */
-	amp_probe: amp-probe@3fce5700 {
-		compatible = "mmio-sram";
-		reg = <0x3fce5700 0x80>;
-	};
 };

@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The ZMK Contributors
  * SPDX-License-Identifier: MIT
  *
- * UI bus PROCPU endpoint (a19): owns the appcpu lifecycle (the SoC
+ * UI bus PROCPU endpoint: owns the appcpu lifecycle (the SoC
  * loader boots it at POST_KERNEL), the heartbeat watchdog, and the
  * receive side of everything the UI image reports (logs, faults,
  * relays). State publication lives in state_client.c.
@@ -33,7 +33,6 @@ extern void esp_appcpu_image_stop(void);
 #define PING_PERIOD_MS 5000U
 #define PONG_TIMEOUT_MS 15000U
 
-static bool client_booted;
 static bool server_online;
 static bool ping_pending;
 /* Heartbeat accounting: `ping_fn` runs from a timer, where a refused send
@@ -138,7 +137,6 @@ static void ping_fn(struct k_timer *timer) {
 K_TIMER_DEFINE(ui_ping_timer, ping_fn, NULL);
 
 void zmk_ui_client_boot(void) {
-    client_booted = true;
     send_ready();
     ping_pending = true;
     k_timer_start(&ui_ping_timer, K_MSEC(PING_PERIOD_MS), K_MSEC(PING_PERIOD_MS));
@@ -233,41 +231,12 @@ static int cmd_restart(const struct shell *shell, size_t argc, void **argv) {
     return 0;
 }
 
-static int cmd_ready(const struct shell *shell, size_t argc, void **argv) {
-    if (client_booted) {
-        zmk_ui_state_client_resend();
-        shell_print(shell, "state re-published");
-    }
-    return 0;
-}
-
-static int cmd_park(const struct shell *shell, size_t argc, void **argv) {
-    struct ui_flash_ops f;
-
-    if (!zmk_ui_flash_barrier_stats(&f)) {
-        shell_warn(shell, "no flash barrier in this build");
-        return -ENOTSUP;
-    }
-
-    shell_print(shell, "ops %u: bus busy %u ms total, %u ms worst", f.ops, f.op_ms_total,
-                f.op_ms_max);
-    shell_print(shell, "             ui core parked %u ms total, %u ms worst", f.parked_ms_total,
-                f.parked_ms_max);
-    if (f.skip) {
-        shell_warn(shell, "core 1 stopped answering the barrier: flash ops are unprotected");
-    }
-
-    return 0;
-}
-
 SHELL_STATIC_SUBCMD_SET_CREATE(
     ui_link_cmds, SHELL_CMD_ARG(status, NULL, "UI bus state and counters", cmd_status, 1, 0),
     SHELL_CMD_ARG(restart, NULL, "Reload and reboot the UI image", cmd_restart, 1, 0),
-    SHELL_CMD_ARG(ready, NULL, "Re-publish all UI state", cmd_ready, 1, 0),
-    SHELL_CMD_ARG(park, NULL, "Cost of PROCPU flash ops, per core", cmd_park, 1, 0),
     SHELL_SUBCMD_SET_END);
 
-SHELL_CMD_REGISTER(ui, &ui_link_cmds, "UI bus (a19) controls", NULL);
+SHELL_CMD_REGISTER(ui, &ui_link_cmds, "UI bus controls", NULL);
 
 #endif /* CONFIG_ZMK_UI_LINK_SHELL */
 

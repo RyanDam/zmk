@@ -6,7 +6,7 @@ config ZMK_UI_REMOTE
 	depends on BOARD_COBANTAB1A
 	select MBOX
 	help
-	  Splits the tab1a firmware into two Zephyr images (a19): this
+	  Splits the tab1a firmware into two Zephyr images: this
 	  PROCPU image keeps BLE/USB/keymap/settings and publishes state
 	  over the mbox UI bus, while the APPCPU image
 	  (cobantab1a/esp32s3/appcpu) runs LVGL, the panel, and touch.
@@ -37,18 +37,6 @@ config ZMK_UI_CLIENT_AUTO_RESTART
 	  Bench aid: the client re-loads and re-boots the APPCPU image
 	  after the server heartbeat has been silent for 15 s.
 
-config ZMK_TAB1A_PSRAM_PROBE
-	bool "Bench probe: PSRAM owned by the UI core (P0.5)"
-	depends on ZMK_UI_REMOTE
-	default n
-	help
-	  a19 kill gate, measured 2026-12-04 and kept as a regression test: the
-	  PROCPU links a 256 KB slice straight into PSRAM (.ext_ram.bss) and
-	  publishes it in shm0; the APPCPU image reads and writes it through its
-	  own MMU and cache, leaving a line DIRTY across a real PROCPU flash op,
-	  and times it. Drives `ui_psram`; answers on `ui_psram` output plus the
-	  host shell. Bench only — never ship it.
-
 config ZMK_TAB1A_APPCPU_SKIP_UI_INDEV
 	bool "Skip zmk_ui_indev_init (bench): the UI image registers its own pointer"
 	default n
@@ -65,18 +53,18 @@ config ZMK_TAB1A_APPCPU_PSRAM_LINK
 	depends on ZMK_UI_REMOTE_SERVER
 	default n
 	help
-	  a19 WP1b. The secondary image's linker defines no external-memory region, so
-	  LVGL's draw buffers and the panel driver's `.ext_ram.bss` frame become orphans
-	  (`IDT_LIST`) and the image cannot link at any block size — the buffers are a
-	  whole frame each, and no split of 512 KiB of internal SRAM between two cores
-	  holds them. This links them at an explicit PSRAM address instead, which needs no
-	  patch to the RTOS linker and deliberately does NOT enable CONFIG_ESP_SPIRAM here:
-	  that would make this image run `esp_init_psram()` and reprogram the MSPI clock
-	  and flash tuning registers under core 0, which is executing from that bus.
+	  The secondary image's linker defines no external-memory region, so
+	  LVGL's draw buffers and the panel driver's `.ext_ram.bss` frame become
+	  orphans (`IDT_LIST`) and the image cannot link at any block size — the
+	  buffers are a whole frame each, and no split of 512 KiB of internal SRAM
+	  between two cores holds them. This links them at an explicit PSRAM
+	  address instead, which needs no patch to the RTOS linker and deliberately
+	  does NOT enable CONFIG_ESP_SPIRAM here: that would make this image run
+	  `esp_init_psram()` and reprogram the MSPI clock and flash tuning registers
+	  under core 0, which is executing from that bus.
 
-	  Setting the address wrong is loud and survivable: the first access faults on
-	  core 1, the fatal relay and `crash` report it, and core 0 keeps its console.
-	  Bench only — never ship it.
+	  Setting the address wrong is loud: the first access faults on core 1,
+	  reported by the fatal relay and `crash`. Bench only — never ship it.
 
 config ZMK_TAB1A_APPCPU_PSRAM_VADDR
 	hex "Address of the UI image's PSRAM slice"
@@ -85,8 +73,8 @@ config ZMK_TAB1A_APPCPU_PSRAM_VADDR
 	help
 	  Must be above everything the primary image places in PSRAM (it maps the whole
 	  PSRAM as one contiguous block starting after its own reserved rodata) and below
-	  the end of that mapping. `esp-port/bringup/tab1a-sram-budget.py` compares this
-	  against the primary image's actual PSRAM usage.
+	  the end of that mapping. The primary image's actual PSRAM usage comes from its
+	  map file — keep this comfortably above it.
 
 config ZMK_TAB1A_APPCPU_PSRAM_SIZE
 	hex "Size of the UI image's PSRAM slice"
@@ -121,22 +109,11 @@ config ZMK_TAB1A_CRUMB
 	select XTENSA_FATAL_BREADCRUMB
 	default n
 	help
-	  a19 bench aid: overrides the arch's weak triple-fault breadcrumb so a
-	  core that dies in the double-exception vector — before any C handler,
-	  so with no register frame and no dump — records EXCCAUSE/EPC1/DEPC and
-	  the faulting address into shm0, and adds a `crash` shell command on the
-	  host core to print them. Needed because the UI image's own console can
-	  be unwired hardware. Bench only — never ship it.
-
-config ZMK_TAB1A_PANEL_PROBE
-	bool "Bench instrument: host-driven colour probe on the AXS panel"
-	depends on ZMK_UI_REMOTE_CLIENT
-	default n
-	help
-	  a19 bench aid: a shell command that drives the panel controller from the
-	  HOST core — the same bus, protocol and wiring the UI core uses — so a
-	  rendered box separates "core 1 cannot drive SPI2" from "the panel link is
-	  broken for everyone". Bench only: enabled by no product or stage conf,
-	  only esp-port/bringup/tab1a-amp-panel-probe.conf.
+	  Overrides the arch's weak triple-fault breadcrumb so a core that dies in
+	  the double-exception vector — before any C handler, so with no register
+	  frame and no dump — records EXCCAUSE/EPC1/DEPC and the faulting address
+	  into shm0, and adds a `crash` shell command on the host core to print
+	  them. Needed because the UI image's own console can be unwired hardware.
+	  Bench only — never ship it.
 
 endif # ZMK_UI_REMOTE
