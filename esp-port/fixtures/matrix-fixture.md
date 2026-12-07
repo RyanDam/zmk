@@ -1,15 +1,10 @@
 # Direct-GPIO matrix keyboard fixture
 
-Phase 0 deliverable: a reproducible physical keyboard fixture for flashing,
-matrix-scan validation, and BLE/USB typing tests on the ESP32-C3 and
-ESP32-S3 SuperMini reference boards.
-
-Design goals (per `implement_plan.md` Phase 0 task 3):
-
-- Direct GPIO matrix (no MCU, no kscan hardware).
-- No conflict with flash, boot strapping, UART/JTAG, onboard LED, or native
-  USB pins.
-- Identical physical fixture for both chips; only the pin map changes.
+A reproducible physical keyboard fixture for flashing, matrix-scan validation,
+and BLE/USB typing tests on the ESP32-C3 and ESP32-S3 SuperMini reference
+boards: direct GPIO matrix (no MCU, no kscan hardware), no conflict with
+flash/strapping/UART/native-USB pins, and the identical physical fixture for
+both chips — only the pin map changes.
 
 ## BOM
 
@@ -28,10 +23,6 @@ Row nets are pulled up to 3.3 V through 10 kΩ and driven low to scan. This is
 the same topology ZMK's `zmk,gpio-keys`/matrix drivers expect; record the
 diode direction here and keep it identical for both chips so keymap files can
 be shared.
-
-> **TODO (hardware):** photograph the finished fixture (top + bottom), mark
-> the row/column nets on the photo, and link them in
-> `reference-boards/`.
 
 ## Pin maps
 
@@ -120,6 +111,6 @@ ROW2: K(9)  K(0)  K(MINUS) K(EQUAL)
 ROW3: K(A)  K(B)  K(C)  K(D)
 ```
 
-A test `.keymap` using this matrix is added in Phase 5/6 together with the
-board fixture shield; the physical positions above are the reference for
-press/verify steps in `test-results/`.
+The test keymap ships in the repo
+(`app/boards/shields/esp32{s3,c3}_matrix_fixture/`); the physical positions
+above are the reference for press/verify steps in `test-results/`.
