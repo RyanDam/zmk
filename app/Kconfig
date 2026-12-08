@@ -374,6 +374,43 @@ menuconfig ZMK_ASSETS
       built by app/scripts/display-assets/pack_assets.py). Players and
       the a15 upload path both speak only this API (backlog a12).
 
+if ZMK_ASSETS
+
+config ZMK_ASSETS_XIP
+    bool "Serve the store through a peer-installed flash aperture"
+    depends on !FLASH
+    help
+      For the AMP UI image, which has no flash driver and must never
+      drive MSPI. The host core maps the `assets` partition into this
+      core's flash MMU table at ZMK_ASSETS_XIP_VADDR, so a manifest or
+      blob read becomes a copy from that aperture — the same path a
+      built-in (image-embedded) asset already takes. Only the host core
+      writes, so no write path is compiled here. The store stays offline
+      until the host reports the aperture live.
+
+config ZMK_ASSETS_XIP_VADDR
+    hex "Asset aperture address in the UI core's flash map"
+    default 0x3DC00000
+    help
+      Must be CONFIG_MMU_PAGE_SIZE-aligned, inside the flash-mapped data
+      aperture (SOC_DROM_LOW..SOC_DROM_HIGH) and clear of the segments
+      the UI image already maps for itself. The appcpu image's own DROM
+      reservation starts at 0x3DE00000, so the span below it is free.
+
+config ZMK_ASSETS_XIP_HOST
+    bool "Install the UI core's asset aperture (host core)"
+    depends on ZMK_UI_REMOTE_CLIENT
+    help
+      Maps the `assets` partition into the UI core's flash MMU table with
+      this core's external cache frozen (the sequence esp_mm uses for a
+      runtime mapping) — not the flash-write suspend path, and the peer is
+      not parked: freezing stalls its next cache access instead of faulting
+      it. Installs once at boot, in the POST_KERNEL gap between the AMP
+      image load and the device drivers, and a commit never remaps. The
+      peer must not read the aperture before this reports it live.
+
+endif # ZMK_ASSETS
+
 config ZMK_VKEY_SHELL
     bool "Key-matrix dev shell (vkey show/bind/clear/save/macro-name)"
     depends on SHELL

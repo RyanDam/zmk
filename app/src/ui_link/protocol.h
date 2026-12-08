@@ -65,6 +65,7 @@ enum ui_msg_type {
     UI_T_D_CLOCK_CFG = 0x1E,      /* struct ui_d_clock_cfg */
     UI_T_D_RPC = 0x1F,            /* raw zmk.studio.Request bytes (screen/theme tunnel) */
     UI_T_D_THEME = 0x20,          /* struct ui_d_theme (host -> server: restore persisted) */
+    UI_T_D_ANIM = 0x21,           /* struct ui_d_anim_cfg (host -> server: restore persisted) */
 
     /* U: server -> client (commands, relays) */
     UI_T_U_READY = 0x40,           /* {u32 bus_ver} */
@@ -79,6 +80,7 @@ enum ui_msg_type {
     UI_T_U_CLOCK_CFG_SET = 0x49,   /* struct ui_d_clock_cfg (persist this) */
     UI_T_U_RPC = 0x4A,             /* raw zmk.studio.Response bytes (replies + events) */
     UI_T_U_THEME_SET = 0x4B,       /* struct ui_d_theme (persist this) */
+    UI_T_U_ANIM_SET = 0x4C,        /* struct ui_d_anim_cfg (persist this) */
 };
 
 struct ui_d_ready {
@@ -208,6 +210,20 @@ struct ui_d_time_sync {
  */
 struct ui_d_theme {
     uint8_t rgb[15];
+} __packed;
+
+/*
+ * Animation state. The UI core owns it — it has the art and the players —
+ * but not the settings store, so a change travels up to be saved and the
+ * saved copy travels down on every resync, exactly like the theme.
+ * `active` is a bare asset name (empty = the store's own default).
+ */
+#define UI_ANIM_NAME_MAX 16 /* == ZMK_ASSET_NAME_MAX (guarded in state_server.c) */
+
+struct ui_d_anim_cfg {
+    char active[UI_ANIM_NAME_MAX];
+    uint8_t bg_enabled;
+    uint8_t tint_opa;
 } __packed;
 
 /*

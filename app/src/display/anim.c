@@ -680,6 +680,11 @@ int zmk_anim_active_set(const char *name) {
                            "anim active asset");
 #endif
     LOG_INF("anim active asset -> %s", active_asset);
+    /* Part of the anim config: Studio's notification and the AMP settings mirror
+     * both listen here, and neither would learn of an activation otherwise.
+     */
+    raise_zmk_display_anim_config_changed((struct zmk_display_anim_config_changed){
+        .background_enabled = anim_bg, .tint_opa = anim_tint_opa});
     /* shared background re-picks it on the next 200 ms sync tick */
     return 0;
 }

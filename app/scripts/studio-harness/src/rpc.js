@@ -16,6 +16,7 @@ const RPC_TIMEOUT_MS = 10000;
 export class StudioRpc {
   constructor(port, root) {
     this.port = port;
+    this.root = root;
     this.Request = root.lookupType("zmk.studio.Request");
     this.Response = root.lookupType("zmk.studio.Response");
     this.decoder = new FrameDecoder();
@@ -48,8 +49,27 @@ export class StudioRpc {
    * timeouts. opts.timeoutMs overrides RPC_TIMEOUT_MS (a15 upload_end
    * blocks the device until the flash commit lands).
    */
+  /**
+   * opts.retries re-sends an identical request after a timeout (never after a
+   * device-answered error). Only for calls the device treats as idempotent —
+   * uploadData re-acks a repeat seq, so a response lost in the host's USB
+   * stack (macOS throttles bulk OUT by seconds after ~43 KiB on this board)
+   * recovers without aborting the upload.
+   */
   call(subsystem, requestType, payload = {}, opts = {}) {
-    const run = () => this.#call(subsystem, requestType, payload, opts);
+    const attempt = (triesLeft) =>
+      this.#call(subsystem, requestType, payload, opts).catch((e) => {
+        const timedOut =
+          e instanceof Error && e.message.startsWith("timeout after");
+        if (!timedOut || triesLeft <= 0) {
+          throw e;
+        }
+        console.error(
+          `retrying ${subsystem}.${requestType} after timeout (${triesLeft} left)`
+        );
+        return attempt(triesLeft - 1);
+      });
+    const run = () => attempt(opts.retries ?? 0);
     const p = this.queue.then(run, run);
     this.queue = p.then(
       () => {},
@@ -81,12 +101,25 @@ export class StudioRpc {
         return;
       }
 
+      const sentAt = Date.now();
       const timer = setTimeout(() => {
         this.pending = null;
-        reject(new Error(`timeout waiting for response to #${id} (${subsystem}.${requestType})`));
+        reject(
+          new Error(
+            `timeout after ${Date.now() - sentAt} ms waiting for response to #${id} ` +
+              `(${subsystem}.${requestType})`
+          )
+        );
       }, opts.timeoutMs ?? RPC_TIMEOUT_MS);
 
-      this.pending = { id, resolve, reject, timer };
+      this.pending = {
+        id,
+        resolve,
+        reject,
+        timer,
+        sentAt,
+        what: `${subsystem}.${requestType}`,
+      };
     });
   }
 
@@ -126,7 +159,7 @@ export class StudioRpc {
         continue; // stale
       }
 
-      const { resolve, reject, timer } = this.pending;
+      const { resolve, reject, timer, sentAt, what } = this.pending;
       this.pending = null;
       clearTimeout(timer);
 
@@ -134,13 +167,30 @@ export class StudioRpc {
       if (meta && "noResponse" in meta) {
         resolve(null);
       } else if (meta && "simpleError" in meta) {
-        // GENERIC is enum 0 — truthiness would miss it, so test presence
-        const err = new MetaError(`device error: ${meta.simpleError}`);
+        // GENERIC is enum 0 — truthiness would miss it, so test presence.
+        // Elapsed time is the diagnosis: single-digit ms is the device
+        // refusing/handing back an error, thousands of ms is a peer that
+        // never answered at all. The call name belongs here as well: a refusal
+        // and a timeout are indistinguishable inside a step that makes several
+        // calls, and "which call" is the whole question.
+        const err = new MetaError(
+          `device error: ${this.#errorName(meta.simpleError)} (${meta.simpleError}) ` +
+            `on ${what ?? `#${rr.requestId ?? "?"}`} after ${Date.now() - (sentAt ?? Date.now())} ms`
+        );
         err.code = meta.simpleError; // let callers branch on the enum, not the text
         reject(err);
       } else {
         resolve(rr);
       }
+    }
+  }
+
+  #errorName(code) {
+    try {
+      const byId = this.root.lookupEnum("zmk.meta.ErrorConditions").valuesById;
+      return byId[code]?.name ?? `code ${code}`;
+    } catch {
+      return `code ${code}`;
     }
   }
 }

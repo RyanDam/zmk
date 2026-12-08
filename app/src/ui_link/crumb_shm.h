@@ -81,8 +81,23 @@
 #define AMP_SPARE_CYCLE 12     /* screen cycle: (screen index << 8) | screens registered */
 #define AMP_SPARE_PRESSES 13   /* touch-downs seen on this core's input bus */
 #define AMP_SPARE_TOUCH_EV 14  /* input events this core has broadcast (touches) */
-#define AMP_SPARE_INDEV_DIAG                                                                       \
-    15 /* pointer indevs: [31]=first cb is bench, [15:12]=count, [11:0]=events (capped) */
+
+/* `spare` is the whole remaining slot and every index in it is taken, so a writer that
+ * uses AMP_SPARE_LAST + 1 lands in whatever block follows this core's slot — which is
+ * another record's magic word, turning a dead core's evidence into "no crash".
+ */
+#define AMP_SPARE_COUNT 15
+#define AMP_SPARE_LAST AMP_SPARE_TOUCH_EV
+
+/*
+ * Fault-time snapshot (bench only): written by the fatal hook of the core that
+ * dies, read by the host's readout after the warm reboot. A crash record writes
+ * only the fields the crumb slot has room for, and its `spare` cells belong to
+ * core 1's live progress, so this goes in the 128 B at the end of the crumb
+ * node's reg: 0x3fce5480 + 0x180 covers two 0x80 slots and this.
+ */
+#define AMP_FATAL_BASE 0x3fce5580
+#define AMP_FATAL_MAGIC 0x5a1b3300
 
 /*
  * Responsiveness bench cells: the UI core's render/flush/touch pipeline,
@@ -131,13 +146,65 @@
 #define AMP_ACT_STATS 0x04U
 #define AMP_ACT_CLOCK 0x08U
 #define AMP_ACT_DONE 0x80U
+#define AMP_BENCH_INDEV_DIAG                                                                       \
+    24 /* pointer indevs: [24]=first cb is bench, [15:12]=count, [11:0]=read_cb polls */
 
 #ifndef _ASMLANGUAGE
 
+#include <stdbool.h>
 #include <stdint.h>
 
+/* Stack high-water marks, published by core 0 and read with the crash record. A
+ * stack's init pattern is destroyed once and never restored, so the walk reports the
+ * whole session's peak however late it runs, and the peak belongs to the boot that
+ * crashed: these cells keep a running minimum instead of this boot's value. This
+ * image puts the uploader's stack directly above the Studio RPC thread's, so an
+ * overrun there is seen as a corrupt frame in an unrelated thread, not as a stack
+ * problem — which is why the three smallest stacks and the interrupt stack are all
+ * reported, by stack address (nm names it).
+ */
+#define AMP_BENCH_STK_MAGIC 25 /* AMP_STACK_MAGIC once the sampler has published */
+#define AMP_BENCH_STK_ISR 26   /* interrupt stack: bytes never touched */
+#define AMP_BENCH_STK_ISR_SZ 27
+#define AMP_BENCH_STK_N 28     /* sample rows below that hold a stack */
+#define AMP_BENCH_STK0_FREE 29 /* least free bytes ever seen, of AMP_BENCH_STK_N rows */
+#define AMP_BENCH_STK0_STK 30  /* that stack's base address */
+#define AMP_BENCH_STK1_FREE 31
+#define AMP_BENCH_STK1_STK 32
+#define AMP_BENCH_STK2_FREE 33
+#define AMP_BENCH_STK2_STK 34
+#define AMP_STACK_MAGIC 0x5a1b4400U
+
 struct amp_bench {
-    volatile uint32_t cell[24];
+    volatile uint32_t cell[40];
+};
+
+/*
+ * What the faulting core could see about itself, beyond the register frame: the
+ * thread that was running (the ELF names it `_k_thread_<name>`), the stack it
+ * owns and how many bytes of it still held the init pattern at the fault, the
+ * stack pointer as the fatal handler found it, and whether this core was holding
+ * the MSPI bus with the cache down. Together they turn "did it run off the end"
+ * and "was it inside the protected window" into two subtractions.
+ */
+struct amp_fatal {
+    volatile uint32_t magic;
+    volatile uint32_t core;   /* `_cpu` at the fault: which core wrote this */
+    volatile uint32_t seq;    /* the crumb record's seq this snapshot belongs to */
+    volatile uint32_t thread; /* the k_thread object */
+    volatile uint32_t stk_start;
+    volatile uint32_t stk_size;
+    volatile uint32_t stk_free; /* never-overwritten bytes at the stack's low end */
+    volatile uint32_t live_sp;  /* SP inside the fatal handler */
+    volatile uint32_t in_op;    /* 1 = a flash op had the bus to itself */
+    /* Where the faulting frame was, not where the handler is: the entry leaves the
+     * interrupted context's registers between the BSA and the frame it interrupted, so
+     * the BSA's end is the interrupted SP (debug_helpers_asm.S:37 does the same to
+     * unwind). With the extent above, "was this the bottom of the thread's stack" is a
+     * subtraction. The high registers themselves are not recoverable here: asking for a
+     * window spill is not something a fault handler may do.
+     */
+    volatile uint32_t fault_sp;
 };
 
 #include <stdint.h>
@@ -165,7 +232,7 @@ struct amp_crumb {
     volatile uint32_t vecbase;
     /* `enum k_errors` from the kernel's fatal hook — the field the UI bus relay carries. */
     volatile uint32_t reason;
-    volatile uint32_t spare[15];
+    volatile uint32_t spare[AMP_SPARE_COUNT];
 };
 
 /*
@@ -207,6 +274,16 @@ struct amp_stage {
  * never got there. Implemented in crumb.c.
  */
 void zmk_tab1a_crumb_reason(uint32_t reason);
+
+/* Bench only (CONFIG_ZMK_ASSET_STORE_BENCH): copy core `core`'s record into *out,
+ * false when that slot holds no fault. Implemented in crumb.c.
+ */
+#ifdef CONFIG_ZMK_ASSET_STORE_BENCH
+bool zmk_tab1a_crumb_copy(unsigned core, struct amp_crumb *out);
+
+/* Copy the fault-time snapshot, false when no core has taken one this boot. */
+bool zmk_tab1a_fatal_copy(struct amp_fatal *out);
+#endif
 
 #endif /* !_ASMLANGUAGE */
 

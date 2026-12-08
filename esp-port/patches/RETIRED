@@ -17,3 +17,12 @@
 # fix releasing SPI bus too soon". It needs no patch. Cherry-picking it onto
 # v4.5.0 produced an empty commit, i.e. 4.5 already contains that fix, so do
 # not re-carry it. The other 14 commits of that delta are carried, as 0004-0012.
+
+# 0020 (mbox: drop the ESP_INTR_FLAG_IRAM claim) was ours, not a fork-delta carry,
+# and it must not come back from a notebook. Two independent measurements against it:
+# the upload crash it aimed at was unchanged by it (same fatal record, 3 in 4 hammer
+# attempts), and with it the UI core faulted every boot in esp_intr_alloc_intrstatus
+# walking a wild vector_desc_head (selftest 6/16; reverting alone gave 16/16). Full
+# analysis and the breadcrumb evidence:
+# ../../../../backlogs/c07-amp-upload-stall-on-amp-pair.md
+0020-drivers-mbox-esp32-no-iram-claim.patch

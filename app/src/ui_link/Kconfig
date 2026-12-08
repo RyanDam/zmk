@@ -24,6 +24,31 @@ config ZMK_UI_REMOTE_SERVER
 	bool
 	default y if SOC_ESP32S3_APPCPU
 
+config ZMK_UI_FLASH_BARRIER_ARM_WAIT_MS
+	int "Wait for the UI core to arm the flash-op park ISR (ms)"
+	depends on ZMK_UI_REMOTE_CLIENT
+	default 30000
+	help
+	  A flash op on this core suspends the MSPI bus, so the UI core must be
+	  parked around it; the UI core arms its park ISR a few seconds after this
+	  core starts it, and this core's own boot-time writes (settings, macros)
+	  can land first. Past this deadline the op runs unprotected rather than
+	  holding a settings save or an upload chunk forever — and the deadline is
+	  re-opened every time the UI image is restarted, so a slow peer costs one
+	  warning, not a session of unprotected erases.
+
+config ZMK_UI_FLASH_BARRIER_ACK_WAIT_MS
+	int "Wait for the UI core to confirm it parked (ms)"
+	depends on ZMK_UI_REMOTE_CLIENT
+	default 1000
+	help
+	  The park request is an IPI, so an answer is a latency, not a duration.
+	  While this wait runs the caller holds the flash-op mutex, so every other
+	  writer on this core queues behind it: waiting seconds for a peer that is
+	  armed but not parking costs a Studio call (measured: a 10 s wait lost a
+	  keymap read while the flash work queue drained). An op therefore goes ahead
+	  after this long and the event is counted and logged (`ui status`).
+
 config ZMK_UI_LINK_SHELL
 	bool "UI bus shell commands (client side)"
 	depends on SHELL && ZMK_UI_REMOTE_CLIENT

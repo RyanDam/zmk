@@ -84,7 +84,11 @@ static void gc_run_inline(void); /* defined below, used by the commit retry */
 
 /* Dedicated workqueue */
 
-K_KERNEL_STACK_DEFINE(upload_wq_stack, 4096);
+/* The flush work runs `erase_to_cover` + `zmk_assets_flash_write` + the commit-time
+ * CRC read-back here, with a 1 KiB staging buffer on its own stack: at 4 KiB the
+ * queue faulted partway through a 64 KiB upload (device reboots mid-transfer).
+ */
+K_KERNEL_STACK_DEFINE(upload_wq_stack, 16384);
 static struct k_work_q upload_wq;
 static atomic_t gc_busy;
 
@@ -480,10 +484,18 @@ int zmk_asset_upload_begin(const char *name, uint32_t size, uint32_t crc, uint16
                            uint16_t fps, uint32_t *free_out, const char **err) {
     struct upload_session *s = &session;
     size_t name_len = strnlen(name, ZMK_ASSET_NAME_MAX);
+    const char *breadcrumb = zmk_asset_bench_crumb();
     uint32_t off;
     int r;
 
     *err = NULL;
+    if (breadcrumb != NULL) {
+        /* Bench builds only: refuse once per pending fault record so the host
+         * collects the breadcrumb through a field it already prints.
+         */
+        *err = breadcrumb;
+        return -EIO;
+    }
     k_mutex_lock(&session_lock, K_FOREVER);
     if (s->active || atomic_get(&gc_busy) != 0 || zmk_assets_quiesced()) {
         /* Serialize store mutations: GC destinations can overlap an
@@ -615,8 +627,21 @@ int zmk_asset_upload_data(uint32_t seq, const uint8_t *data, size_t len, uint32_
     return 0;
 }
 
-int zmk_asset_upload_end(uint32_t *free_out, bool *committed, const char **err) {
-    struct upload_session *s = &session;
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+void zmk_asset_upload_bench_state(uint32_t *state, uint32_t *accepted, uint32_t *wrote,
+                                  uint32_t *staged, uint32_t *space, int *flush_busy) {
+    const struct upload_session *s = &session;
+
+    *state = (s->active ? 1U : 0U) | (s->got_end ? 2U : 0U) | (s->aborted ? 4U : 0U);
+    *accepted = s->accepted;
+    *wrote = s->wrote;
+    *staged = ring_buf_size_get(&staging);
+    *space = k_sem_count_get(&drain_space);
+    *flush_busy = k_work_busy_get(&flush_work);
+}
+#endif
+
+int zmk_asset_upload_end(uint32_t *free_out, bool *committed, const char **err) {    struct upload_session *s = &session;
 
     *err = NULL;
     *committed = false;

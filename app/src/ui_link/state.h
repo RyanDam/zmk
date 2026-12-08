@@ -15,8 +15,23 @@
 
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_CLIENT)
 
-/* Re-publish everything the server needs (boot, server (re)sync). */
-void zmk_ui_state_client_resync(void);
+/*
+ * Publish everything the UI core needs to converge.
+ *
+ * `with_peer_state` adds the frames whose author is the UI core and that this core
+ * only persists (theme, anim, clock and display config). Ask for them only when the
+ * peer's own copy is known to be gone — at connect — because this core's mirror
+ * lags a change the peer has just applied (it is updated by the peer's uplink
+ * echo), and pushing a lagging mirror reverts that change on screen.
+ */
+void zmk_ui_state_client_resync(bool with_peer_state);
+
+/* Publish just the wall clock. A Studio `setTime` has to land on the peer's
+ * clock page before its next render, and the peer's clock is a mirror of this
+ * core's, so waiting for the next resync would leave the old epoch on screen.
+ * Returns 0 once the peer took the frame, negative if it was refused.
+ */
+int zmk_ui_state_client_publish_time(void);
 
 /* Returns true if the message is a state/relay message. */
 bool zmk_ui_state_client_rx(uint8_t type, const uint8_t *payload, uint16_t len);

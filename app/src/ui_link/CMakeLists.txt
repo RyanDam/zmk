@@ -5,8 +5,13 @@ target_sources_ifdef(CONFIG_ZMK_UI_REMOTE app PRIVATE transport.c client.c serve
 target_sources_ifdef(CONFIG_ZMK_UI_REMOTE_CLIENT app PRIVATE state_client.c)
 target_sources_ifdef(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL app PRIVATE rpc_tunnel.c)
 target_sources_ifdef(CONFIG_ZMK_UI_REMOTE_RPC_SERVER app PRIVATE ui_rpc_server.c)
+# The subsystem handlers compiled into the UI image: the screens and the theme
+# (state lives here) plus the anim half of `assets` — activate + background,
+# which need the art and the players that live here. The store itself (list,
+# upload, delete, GC) stays on the host core, which owns the flash.
 target_sources_ifdef(CONFIG_ZMK_UI_REMOTE_RPC_SERVER app PRIVATE
-                     ../studio/screen_subsystem.c ../studio/theme_subsystem.c)
+                     ../studio/screen_subsystem.c ../studio/theme_subsystem.c
+                     ../studio/assets_subsystem.c)
 
 # The subsystem-handler tables the tunneled requests dispatch through.
 # These are the self-contained copies of the studio linker fragments:

@@ -1,0 +1,1466 @@
+
+uart:~$ 
+uart:~$ ui status
+server: online
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 9/9/9/0/1/9
+tx ok/busy/dropped: 2205/1064/0
+rx isr/ok/dropped/stale: 31/30/1/0
+ping attempted/accepted: 20/20 (uptime 104975 ms)
+self init 0, last rx 0x02, last tx 0x1d err 0
+peer (boot 1): rx isr/ok/dropped/stale: 2204/2155/49/0
+             tx ok/busy/dropped: 31/2/0
+peer init 0, last rx 0x1d, last tx 0x02 err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:01:46.832,000] <err> os:  ** FATAL EXCEPTION
+[00:01:46.834,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:01:46.836,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:01:46.838,000] <err> os:  **  PS 0x60620
+[00:01:46.839,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:01:46.842,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:01:46.845,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:01:46.847,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:01:46.849,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:01:46.851,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:01:46.854,000] <err> os:  ** SAR 0x10
+[00:01:46.856,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:01:46.858,000] <err> os: Backtrace:
+[00:01:46.859,000] <err> os: 0x42048203:0x3fca7b70
+[00:01:46.861,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:01:46.863,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:01:46.865,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:01:46.866,000] <err> os: 0x42013779:0x3fca7d80
+[00:01:46.868,000] <err> os: 0x42012dce:0x3fca7da0
+[00:01:46.870,000] <err> os: 0x42013845:0x3fca7dc0
+[00:01:46.872,000] <err> os: 0x42019a35:0x3fca7de0
+[00:01:46.873,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:01:46.876,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:01:46.878,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+amp: core 1 never armed the flash barrier; flash ops now unprotected
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 0/0/0/1/0/0  <- peer unparked: flash ops unprotected
+tx ok/busy/dropped: 2/30/30
+rx isr/ok/dropped/stale: 41/41/0/0
+ping attempted/accepted: 0/0 (uptime 2289 ms)
+self init 0, last rx 0x46, last tx 0x1d err -16
+peer (boot 1): rx isr/ok/dropped/stale: 2240/2191/49/0
+             tx ok/busy/dropped: 76/2/0
+peer init 0, last rx 0x1d, last tx 0x46 err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.161,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.163,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.165,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.167,000] <err> os:  **  PS 0x60620
+[00:00:04.169,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.172,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.174,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.176,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.178,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.181,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.183,000] <err> os:  ** SAR 0x10
+[00:00:04.185,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.187,000] <err> os: Backtrace:
+[00:00:04.188,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.190,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.192,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.194,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.196,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.197,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.199,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.201,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.203,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.205,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.207,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 42/16/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2288 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 2): rx isr/ok/dropped/stale: 41/40/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.143,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.145,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.147,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.149,000] <err> os:  **  PS 0x60620
+[00:00:04.151,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.154,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.156,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.158,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.160,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.163,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.165,000] <err> os:  ** SAR 0x10
+[00:00:04.167,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.169,000] <err> os: Backtrace:
+[00:00:04.170,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.172,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.174,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.176,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.177,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.179,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.181,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.183,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.184,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.187,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.189,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 42/16/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2295 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 3): rx isr/ok/dropped/stale: 46/45/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.156,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.158,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.160,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.162,000] <err> os:  **  PS 0x60620
+[00:00:04.164,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.167,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.169,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.171,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.173,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.176,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.179,000] <err> os:  ** SAR 0x10
+[00:00:04.180,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.182,000] <err> os: Backtrace:
+[00:00:04.183,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.185,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.187,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.189,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.190,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.192,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.194,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.196,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.197,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.200,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.202,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 47/18/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2309 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 4): rx isr/ok/dropped/stale: 46/45/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.181,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.183,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.185,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.187,000] <err> os:  **  PS 0x60620
+[00:00:04.189,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.192,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.194,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.196,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.198,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.201,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.203,000] <err> os:  ** SAR 0x10
+[00:00:04.205,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.207,000] <err> os: Backtrace:
+[00:00:04.208,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.210,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.212,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.213,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.215,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.217,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.219,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.221,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.222,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.225,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.227,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 42/16/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2299 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 5): rx isr/ok/dropped/stale: 46/45/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.171,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.173,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.175,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.177,000] <err> os:  **  PS 0x60620
+[00:00:04.179,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.182,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.184,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.186,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.189,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.191,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.194,000] <err> os:  ** SAR 0x10
+[00:00:04.195,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.197,000] <err> os: Backtrace:
+[00:00:04.199,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.200,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.202,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.204,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.206,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.208,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.209,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.211,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.213,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.216,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.218,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+W: tuning fail, best point is fallen back to index 5
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+amp: core 1 never armed the flash barrier; flash ops now unprotected
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 0/0/0/1/0/0  <- peer unparked: flash ops unprotected
+tx ok/busy/dropped: 0/32/32
+rx isr/ok/dropped/stale: 0/0/0/0
+ping attempted/accepted: 0/0 (uptime 2292 ms)
+self init 0, last rx 0x4a, last tx 0x1d err -16
+peer (boot 5): rx isr/ok/dropped/stale: 81/80/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.175,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.176,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.179,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.181,000] <err> os:  **  PS 0x60620
+[00:00:04.182,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.185,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.188,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.190,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.192,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.194,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.197,000] <err> os:  ** SAR 0x10
+[00:00:04.199,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.201,000] <err> os: Backtrace:
+[00:00:04.202,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.204,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.206,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.208,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.209,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.211,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.213,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.215,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.216,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.219,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.221,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 47/18/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2321 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 6): rx isr/ok/dropped/stale: 46/45/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.175,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.177,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.179,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.181,000] <err> os:  **  PS 0x60620
+[00:00:04.183,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.186,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.188,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.190,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.193,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.195,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.198,000] <err> os:  ** SAR 0x10
+[00:00:04.199,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.201,000] <err> os: Backtrace:
+[00:00:04.203,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.204,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.206,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.208,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.210,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.212,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.213,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.215,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.217,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.220,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.222,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+amp: core 1 never armed the flash barrier; flash ops now unprotected
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 0/0/0/1/0/0  <- peer unparked: flash ops unprotected
+tx ok/busy/dropped: 2/30/30
+rx isr/ok/dropped/stale: 40/40/0/0
+ping attempted/accepted: 0/0 (uptime 2290 ms)
+self init 0, last rx 0x46, last tx 0x1d err -16
+peer (boot 6): rx isr/ok/dropped/stale: 81/80/1/0
+             tx ok/busy/dropped: 45/0/0
+peer init 0, last rx 0x1d, last tx 0x46 err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.151,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.153,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.155,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.157,000] <err> os:  **  PS 0x60620
+[00:00:04.159,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.162,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.164,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.166,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.169,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.171,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.174,000] <err> os:  ** SAR 0x10
+[00:00:04.175,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.177,000] <err> os: Backtrace:
+[00:00:04.179,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.180,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.182,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.184,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.186,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.188,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.189,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.191,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.193,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.196,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.198,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 42/16/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2302 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 7): rx isr/ok/dropped/stale: 46/45/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.171,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.172,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.175,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.177,000] <err> os:  **  PS 0x60620
+[00:00:04.178,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.181,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.183,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.185,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.188,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.190,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.193,000] <err> os:  ** SAR 0x10
+[00:00:04.194,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.196,000] <err> os: Backtrace:
+[00:00:04.198,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.199,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.201,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.203,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.205,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.207,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.208,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.210,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.212,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.214,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.217,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+W: tuning fail, best point is fallen back to index 5
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+amp: core 1 never armed the flash barrier; flash ops now unprotected
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 0/0/0/1/0/0  <- peer unparked: flash ops unprotected
+tx ok/busy/dropped: 2/35/35
+rx isr/ok/dropped/stale: 0/0/0/0
+ping attempted/accepted: 0/0 (uptime 2309 ms)
+self init 0, last rx 0x4a, last tx 0x1d err -16
+peer (boot 7): rx isr/ok/dropped/stale: 81/80/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.168,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.170,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.172,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.174,000] <err> os:  **  PS 0x60620
+[00:00:04.176,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.179,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.181,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.183,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.186,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.188,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.191,000] <err> os:  ** SAR 0x10
+[00:00:04.192,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.194,000] <err> os: Backtrace:
+[00:00:04.196,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.197,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.199,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.201,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.203,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.204,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.206,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.208,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.210,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.213,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.215,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 42/16/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2291 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 8): rx isr/ok/dropped/stale: 41/40/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.154,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.156,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.158,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.160,000] <err> os:  **  PS 0x60620
+[00:00:04.162,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.165,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.167,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.169,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.171,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.174,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.176,000] <err> os:  ** SAR 0x10
+[00:00:04.178,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.180,000] <err> os: Backtrace:
+[00:00:04.181,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.183,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.185,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.187,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.188,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.190,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.192,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.194,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.196,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.198,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.200,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+W: tuning fail, best point is fallen back to index 5
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+amp: core 1 never armed the flash barrier; flash ops now unprotected
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 0/0/0/1/0/0  <- peer unparked: flash ops unprotected
+tx ok/busy/dropped: 32/5/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2296 ms)
+self init 0, last rx 0x46, last tx 0x1d err 0
+peer (boot 8): rx isr/ok/dropped/stale: 81/80/1/0
+             tx ok/busy/dropped: 2/0/0
+peer init 0, last rx 0x1d, last tx 0x46 err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.148,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.150,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.152,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.154,000] <err> os:  **  PS 0x60620
+[00:00:04.156,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.159,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.161,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.163,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.165,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.168,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.171,000] <err> os:  ** SAR 0x10
+[00:00:04.172,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.174,000] <err> os: Backtrace:
+[00:00:04.175,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.177,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.179,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.181,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.183,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.184,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.186,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.188,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.190,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.192,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.195,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 47/18/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2308 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 9): rx isr/ok/dropped/stale: 46/45/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.167,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.169,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.171,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.173,000] <err> os:  **  PS 0x60620
+[00:00:04.175,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.178,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.180,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.182,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.185,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.187,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.190,000] <err> os:  ** SAR 0x10
+[00:00:04.191,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.193,000] <err> os: Backtrace:
+[00:00:04.195,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.196,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.198,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.200,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.202,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.204,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.205,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.207,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.209,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.212,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.214,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+W: tuning fail, best point is fallen back to index 5
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+amp: core 1 never armed the flash barrier; flash ops now unprotected
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 0/0/0/1/0/0  <- peer unparked: flash ops unprotected
+tx ok/busy/dropped: 0/32/32
+rx isr/ok/dropped/stale: 0/0/0/0
+ping attempted/accepted: 0/0 (uptime 2278 ms)
+self init 0, last rx 0x4a, last tx 0x1d err -16
+peer (boot 9): rx isr/ok/dropped/stale: 81/80/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ flash test flash-controller@60002000 0xe80000 0x4000
+[00:00:04.152,000] <err> os:  ** FATAL EXCEPTION
+[00:00:04.154,000] <err> os:  ** CPU 0 EXCCAUSE 28 (load prohibited)
+[00:00:04.156,000] <err> os:  **  PC 0x42048206 VADDR 0
+[00:00:04.158,000] <err> os:  **  PS 0x60620
+[00:00:04.159,000] <err> os:  **    (INTLEVEL:0 EXCM: 0 UM:1 RING:0 WOE:1 OWB:6 CALLINC:2)
+[00:00:04.162,000] <err> os:  **  A0 0x8202a4a5  SP 0x3fca7b70  A2 0  A3 0
+[00:00:04.165,000] <err> os:  **  A4 0x10  A5 0  A6 0  A7 0
+[00:00:04.167,000] <err> os:  **  A8 0xffffffd0  A9 0x1 A10 0 A11 0
+[00:00:04.169,000] <err> os:  ** A12 0x10 A13 0x3fcbef81 A14 0x39 A15 0x20
+[00:00:04.171,000] <err> os:  ** LBEG 0x40055499 LEND 0x400554a9 LCOUNT 0xffffffe5
+[00:00:04.174,000] <err> os:  ** SAR 0x10
+[00:00:04.176,000] <err> os:  **  THREADPTR 0x3fca7b60
+[00:00:04.177,000] <err> os: Backtrace:
+[00:00:04.179,000] <err> os: 0x42048203:0x3fca7b70
+[00:00:04.181,000] <err> os: 0x4202a4a2:0x3fca7b90
+[00:00:04.182,000] <err> os: 0x42012b03:0x3fca7bd0
+[00:00:04.184,000] <err> os: 0x42012f5e:0x3fca7ca0
+[00:00:04.186,000] <err> os: 0x42013779:0x3fca7d80
+[00:00:04.188,000] <err> os: 0x42012dce:0x3fca7da0
+[00:00:04.189,000] <err> os: 0x42013845:0x3fca7dc0
+[00:00:04.191,000] <err> os: 0x42019a35:0x3fca7de0
+[00:00:04.193,000] <err> os: >>> ZEPHYR FATAL ERROR 0: CPU exception on CPU 0
+[00:00:04.196,000] <err> os: Current thread: 0x3fcb92c8 (shell_uart)
+[00:00:04.198,000] <err> os: Resetting system
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0xc (RTC_SW_CPU_RST),boot:0x28 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x403892bc
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fc9c8b0,len:0x6f3c
+load:0x40374000,len:0x1889c
+load:0x50000000,len:0x24
+SHA-256 comparison failed:
+Calculated: 9f3d58a00ba90f8247d3ebd3f5f18ddda46e0d45354220dbf308a1b65e19ac2c
+Expected: 00000000c0070000000000000000000000000000000000000000000000000000
+Attempting to boot anyway...
+entry 0x40383050
+I (soc_init): ESP Simple boot
+I (soc_init): compile time Dec  8 2026 01:39:00
+W (soc_init): Unicore bootloader
+I (soc_init): chip revision: v0.2
+I (flash_init): Boot SPI Speed : 80MHz
+I (flash_init): SPI Mode       : DIO
+I (flash_init): SPI Flash Size : 16MB
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): IROM	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): DROM	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (boot): libc heap size 25 kB.
+I (cache): Instruction cache: size 16KB, 8Ways, cache line size 32Byte
+I (spi_flash): detected chip: gd
+I (spi_flash): flash io: dio
+I (octal_psram): vendor id    : 0x0d (AP)
+I (octal_psram): dev id       : 0x02 (generation 3)
+I (octal_psram): density      : 0x03 (64 Mbit)
+I (octal_psram): good-die     : 0x01 (Pass)
+I (octal_psram): Latency      : 0x01 (Fixed)
+I (octal_psram): VCC          : 0x01 (3V)
+I (octal_psram): SRF          : 0x01 (Fast Refresh)
+I (octal_psram): BurstType    : 0x01 (Hybrid Wrap)
+I (octal_psram): BurstLen     : 0x01 (32 Byte)
+I (octal_psram): Readlatency  : 0x02 (10 cycles@Fixed)
+I (octal_psram): DriveStrength: 0x00 (1/1)
+I (MSPI Timing): Enter psram timing tuning
+I (esp_psram): Found 8MB PSRAM device
+I (esp_psram): Speed: 80MHz
+I (amp): APPCPU image, area id: 4, offset: 0xbb0000, hdr.off: 0x20, size: 2016 kB
+I (amp): IRAM segment: paddr=00bb0080h, vaddr=403be000h, size=06820h ( 26656) load
+I (amp): DRAM segment: paddr=00bb6890h, vaddr=3fcd4820h, size=01058h (  4184) load
+I (amp): IROM segment: paddr=00bc0000h, vaddr=43e00000h, size=3e080h (254080) map
+I (amp): DROM segment: paddr=00c40000h, vaddr=3de40000h, size=1fc90h (130192) map
+I (boot): DRAM	: lma=00000020h vma=3fc9c8b0h size=06f3ch ( 28476)
+I (boot): IRAM	: lma=00006f64h vma=40374000h size=1889ch (100508)
+I (boot): RTC_DATA	: lma=0001f808h vma=50000000h size=00024h (    36)
+I (boot): ???	: lma=00020000h vma=42000000h size=4bea0h (310944)
+I (boot): ???	: lma=00070000h vma=3c050000h size=13f34h ( 81716)
+I (amp): Application start=403bea2ch
+
+
+
+uart:~$ ui status
+server: offline
+asset window: core 1 @0x3dc00000 <- flash 0x00da0000 + 2048 KiB (32 pages)
+barrier req/ack/release/skip/armed/resync: 3/3/3/0/1/3
+tx ok/busy/dropped: 42/16/0
+rx isr/ok/dropped/stale: 1/1/0/0
+ping attempted/accepted: 0/0 (uptime 2285 ms)
+self init 0, last rx 0x4a, last tx 0x1d err 0
+peer (boot 10): rx isr/ok/dropped/stale: 41/40/1/0
+             tx ok/busy/dropped: 1/0/0
+peer init 0, last rx 0x1d, last tx 0x4a err 0
+uart:~$ crash
+core 0: fatal error (frame saved), seq 15
+  kernel said: 3383270790 arch-specific
+  first fault: cause 28 LOAD_PROHIBITED at epc1 0x42048206
+  depc 0x00000000  excvaddr 0x00000000  ps 0x00060620
+  windowstart 0x5ee7fb97  windowbase 0x9baa786c  sp 0x4037e8a4  sar 0x00000010
+  a0 0x8202a4a5  a2 0x00000000  a3 0x00000000
+  _cpu (misc1) 0x3fcc1a88  vecbase 0x40374000
+  symbolize: addr2line -f -i -e <appcpu zmk.elf> 0x42048206 0x00000000
+core 1 (UI): no crash recorded
+core 1 boot stage 7 (about to run z_prep_c)
+  there: sp 0x3fced6b0  ps 0x00060023  _cpu 0x3fce0508
+  last init: fn 0x43e37aec in APPLICATION, dev "", current 0x3fcddca0
+core 1 progress: report 1, lvgl tick 2036, display yes, screen children 1
+  flushes to the panel: 0
+  screen cycle: last stop 0 of 0 | screens visited 00, registry order ok 00 (clock,pomodoro,stats,keymap)
+  touch injection: pending
+  inject window: label PRESSED 0 RELEASED 0, polls pressed 0
+  pointer indevs: 0, first is bench: NO, read_cb polls 0
+  panel frame trace [stage|mode|cmd|errno]: 0x03002c00
+  render buffers: 1974272 B of the PSRAM slice
+  display device: ready
+  hit label event bitmap: 0x0 (PRESSED 1 RELEASED 2 CLICKED 4 LOST 8 SCROLL 16 GESTURE 32)
+bench window 1000 ms: panel 0 fps (push avg 0 us, last 37801, max 38287), renders 0 regions/s
+  since boot: 4 pushes, 0 merges (max 0 us), transpose max 21604 us
+  touch: worst indev poll gap 89 ms (last 40), worst event->poll latency 0 ms
+  pixels lag: screen move -> push complete, worst 0 ms
+  recoveries: 0 done (last err 0), request 0
+  pattern: req 0xffffffff (0xffffffff off, n=LVGL, 0x100+n=direct), last err 0
+  shadow readback 0x0 — must be wire-order colour twice (red 0x00f800f8)
+  actions: not run yet
+uart:~$ [8D[J[00:00:05.049,000] <inf> zmk: ui_link: UI server online
+uart:~$ 

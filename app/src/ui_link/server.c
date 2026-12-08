@@ -54,9 +54,16 @@ static void server_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
 
         LOG_INF("ui_link: client ready (bus v%u, zephyr v%u)", v[0], v[1]);
         client_online = true;
-        /* Ask the client to (re-)publish all state we may have
-         * missed while this image was booting or restarting.
+
+        /* The client re-announces after booting or restarting alone: re-arm the
+         * park ISR (its own boot cleared the flag, and a flash op that finds this
+         * core unbelievable runs with the shared cache suspended under it), then
+         * ask it to re-publish all state we may have missed meanwhile.
          */
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(amp_barrier), okay)
+        zmk_ui_flash_barrier_rearm();
+#endif
+
         uint32_t mine = UI_BUS_VERSION;
 
         ui_send(UI_T_U_READY, &mine, sizeof(mine));
@@ -72,18 +79,24 @@ static void server_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
 }
 
 static int ui_link_server_init(void) {
+    /* Park core 1 around PROCPU flash ops (settings saves etc.);
+     * absent without the AMP fabric overlay (P0 hello shapes). This is the
+     * earliest point that is safe to arm at: before the image is up, being
+     * parked would stop this core's own boot (see flash_barrier.c), so the
+     * PROCPU waits for `armed` rather than this arming sooner. Arming comes
+     * before the transport opens because the first frame is what makes this
+     * core look live to the peer: from there its flash ops must find a
+     * parkable peer, not a moment later.
+     */
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(amp_barrier), okay)
+    zmk_ui_flash_barrier_install();
+#endif
+
     int err = ui_transport_init(true, server_rx);
 
     if (err != 0) {
         LOG_ERR("ui_link: transport init failed (%d)", err);
     }
-
-    /* Park core 1 around PROCPU flash ops (settings saves etc.);
-     * absent without the AMP fabric overlay (P0 hello shapes).
-     */
-#if DT_NODE_HAS_STATUS(DT_NODELABEL(amp_barrier), okay)
-    zmk_ui_flash_barrier_install();
-#endif
 
     return 0; /* keep the image alive; the client watchdog reports */
 }

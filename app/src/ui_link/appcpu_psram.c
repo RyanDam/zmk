@@ -992,7 +992,7 @@ static void lvgl_report(struct k_work *work) {
             indev = lv_indev_get_next(indev);
         }
         diag |= (ptr_count & 0xFU) << 12;
-        report(AMP_SPARE_INDEV_DIAG, diag);
+        bcell(AMP_BENCH_INDEV_DIAG, diag);
     }
 #endif
 

@@ -14,6 +14,7 @@
 #include <zephyr/shell/shell.h>
 
 #include <zmk/ui_link.h>
+#include <zmk/assets.h>
 
 #include "transport.h"
 #include "state.h"
@@ -70,6 +71,14 @@ static int ui_restart(void) {
 
     esp_appcpu_start((void *)entry);
     server_online = false;
+    /* The new image needs time to arm the flash barrier before this core's flash
+     * ops can be protected again, and the flag it left behind says the opposite:
+     * take it away with the image, or the first op after this (settings_load in
+     * main, usually) rings a core whose new ISR does not exist yet.
+     */
+    zmk_ui_flash_barrier_disarm();
+    zmk_ui_flash_barrier_expect_peer(CONFIG_ZMK_UI_FLASH_BARRIER_ARM_WAIT_MS);
+
     return 0;
 }
 
@@ -106,10 +115,39 @@ SYS_INIT(ui_link_init, APPLICATION, 55);
  */
 static void resync_fn(struct k_work *work) {
     ARG_UNUSED(work);
-    zmk_ui_state_client_resync();
+    zmk_ui_state_client_resync(false);
 }
 
 K_WORK_DEFINE(ui_resync_work, resync_fn);
+
+/* Asked for by the barrier at the end of every op: a frame this core pushed while
+ * the peer was parked for that op was dropped, and this is what heals it. Two
+ * bounds, because a republish is 12 frames onto a bus the peer services with one
+ * worker: the one-shot timer collapses a burst of ops into one republish in the
+ * first gap between them, and the minimum gap bounds the frame rate of a long one.
+ */
+#define RESYNC_AFTER_FLASH_MS 20
+#define RESYNC_MIN_GAP_MS 500
+
+static int64_t resync_started_ms;
+
+static void resync_timer_fn(struct k_timer *timer) {
+    int64_t left = resync_started_ms + RESYNC_MIN_GAP_MS - k_uptime_get();
+
+    if (left > 0) {
+        k_timer_start(timer, K_MSEC(left), K_NO_WAIT);
+        return;
+    }
+
+    resync_started_ms = k_uptime_get();
+    k_work_submit(&ui_resync_work);
+}
+
+K_TIMER_DEFINE(ui_resync_timer, resync_timer_fn, NULL);
+
+void zmk_ui_client_request_resync(void) {
+    k_timer_start(&ui_resync_timer, K_MSEC(RESYNC_AFTER_FLASH_MS), K_NO_WAIT);
+}
 
 static void ping_fn(struct k_timer *timer) {
     ARG_UNUSED(timer);
@@ -152,7 +190,7 @@ static void client_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
         }
         server_online = true;
         last_pong_ms = k_uptime_get();
-        zmk_ui_state_client_resync();
+        zmk_ui_state_client_resync(true);
         break;
     case UI_T_U_PONG:
         if (!server_online) {
@@ -192,6 +230,37 @@ static int cmd_status(const struct shell *shell, size_t argc, void **argv) {
 
     ui_transport_self(&self);
     shell_print(shell, "server: %s", server_online ? "online" : "offline");
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP_HOST)
+    /* Only this core can say whether the peer has art to read: the window sits in
+     * the peer's MMU table but is installed here.
+     */
+    {
+        uint32_t vaddr = 0, paddr = 0, len = 0;
+
+        if (zmk_assets_xip_installed(&vaddr, &paddr, &len)) {
+            shell_print(shell, "asset window: core 1 @0x%08x <- flash 0x%08x + %u KiB (%u pages)",
+                        vaddr, paddr, len / 1024, len / CONFIG_MMU_PAGE_SIZE);
+        } else {
+            shell_print(shell, "asset window: NOT installed — the UI core's store is offline");
+        }
+    }
+#endif
+    /* The flash-op handshake with the peer. `unprotected` counts ops that ran
+     * with core 1 unparked — the state that faults a core whose cache is down —
+     * so it is the number a flash storm is judged by.
+     */
+    {
+        struct ui_flash_barrier_counters bc;
+
+        zmk_ui_flash_barrier_counters(&bc);
+        shell_print(shell,
+                    "barrier: ops %u, unprotected %u (missed parks %u), armed %u, "
+                    "resync %u",
+                    bc.req, bc.skip, bc.missed_park, bc.armed, bc.resync);
+        if (bc.skip != 0) {
+            shell_warn(shell, "%u flash op(s) ran with the UI core unparked", bc.skip);
+        }
+    }
     shell_print(shell, "tx ok/busy/dropped: %u/%u/%u", s.tx_ok, s.tx_busy, s.tx_dropped);
     shell_print(shell, "rx isr/ok/dropped/stale: %u/%u/%u/%u", s.rx_isr, s.rx_ok, s.rx_dropped,
                 s.rx_stale);

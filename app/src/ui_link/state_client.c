@@ -32,6 +32,11 @@
 #include <zmk/events/stats_config_changed.h>
 #include <zmk/events/display_config_changed.h>
 
+#if IS_ENABLED(CONFIG_ZMK_ASSETS)
+#include <zmk/assets.h>
+#include <zmk/events/assets_changed.h>
+#endif
+
 #include "../display/tile_label.h"
 
 #include "protocol.h"
@@ -183,22 +188,40 @@ static void publish_stats(void) {
     ui_send(UI_T_D_STATS_CFG, &c, sizeof(c));
 }
 
-static void publish_time(void) {
+/* The frame means "this was the epoch when the *sender* read uptime_ms", so the
+ * peer stamps the offset with its own uptime at receipt: the two cores are
+ * separate kernels and their uptimes have nothing to do with each other.
+ * Returns what `ui_send` did: 0 once the peer took it, negative while it is
+ * parked in a flash op — a caller that is answering a set_time must not report a
+ * clock the peer has not received, so it gets to decide whether to retry.
+ */
+int zmk_ui_state_client_publish_time(void) {
     struct ui_d_time_sync t;
 
 #if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
-    /* A Studio set_time synced the UI core's clock: this core is the
-     * keeper of that epoch (it has the settings store), so resync must
-     * re-publish the mirrored truth, not the sim default. */
+    /* A Studio set_time synced the clock: this core is the keeper of that epoch
+     * (it has the settings store), so the mirror is the truth — advanced to now
+     * first, because it may be a snapshot restored from an earlier boot. The
+     * sub-second remainder it loses here rides on the peer's own tick.
+     */
     if (zmk_ui_link_rpc_tunnel_time_snapshot(&t)) {
-        ui_send(UI_T_D_TIME_SYNC, &t, sizeof(t));
-        return;
+        int64_t now_ms = k_uptime_get();
+        int64_t age_ms = now_ms - t.uptime_ms;
+
+        if (age_ms > 0) {
+            t.epoch_s += (uint32_t)(age_ms / 1000);
+        }
+
+        t.uptime_ms = now_ms;
+
+        return ui_send(UI_T_D_TIME_SYNC, &t, sizeof(t));
     }
 #endif
 
     t.epoch_s = (uint32_t)time(NULL);
     t.uptime_ms = k_uptime_get();
-    ui_send(UI_T_D_TIME_SYNC, &t, sizeof(t));
+
+    return ui_send(UI_T_D_TIME_SYNC, &t, sizeof(t));
 }
 
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_SCREEN_MGR)
@@ -420,17 +443,104 @@ static void publish_theme(void) {
     }
 }
 
-void zmk_ui_state_client_resync(void) {
+/* ---------------------------------------------------------------------
+ * Anim persistence, same shape as the theme's: the UI image owns the
+ * live anim state but not the settings store, so its changes arrive here
+ * to be saved and the saved copy rides every resync back down.
+ * ------------------------------------------------------------------- */
+#define UI_ANIM_SETTINGS_SUBTREE "zmk/ui/anim"
+#define UI_ANIM_SETTINGS_KEY "config"
+
+static struct ui_d_anim_cfg cached_anim;
+static bool cached_anim_valid;
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+static int anim_settings_set(const char *key, size_t len, settings_read_cb read_cb,
+                             void *cb_arg) {
+    struct ui_d_anim_cfg loaded;
+    int err = zmk_settings_blob_read(key, len, read_cb, cb_arg, UI_ANIM_SETTINGS_KEY, &loaded,
+                                     sizeof(loaded), "UI anim");
+
+    if (err <= 0) {
+        return err;
+    }
+
+    cached_anim = loaded;
+    cached_anim_valid = true;
+
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(ui_link_anim, UI_ANIM_SETTINGS_SUBTREE, NULL, anim_settings_set,
+                               NULL, NULL);
+#endif /* CONFIG_SETTINGS */
+
+static void publish_anim(void) {
+    if (cached_anim_valid) {
+        ui_send(UI_T_D_ANIM, &cached_anim, sizeof(cached_anim));
+    }
+}
+
+/* ---------------------------------------------------------------------
+ * Asset store: the UI core reads the partition through an aperture this
+ * core installs (assets_xip_host.c) and cannot see a commit otherwise, so
+ * every store change is announced. A frame refused while the peer was
+ * parked is healed by the next resync, which also carries the aperture
+ * being installed at boot.
+ * ------------------------------------------------------------------- */
+#if IS_ENABLED(CONFIG_ZMK_ASSETS)
+static void publish_assets(void) {
+    uint8_t gen = (uint8_t)zmk_assets_generation();
+
+    ui_send(UI_T_D_ASSETS_CHANGED, &gen, sizeof(gen));
+}
+
+static int assets_listener(const zmk_event_t *eh) {
+    const struct zmk_assets_changed *ev = as_zmk_assets_changed(eh);
+
+    /* QUIESCE is a request to this core's own players; the peer only needs
+     * to know when a new generation is live. */
+    if (ev != NULL && ev->reason == ZMK_ASSETS_CHANGED) {
+        publish_assets();
+    }
+
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_assets, assets_listener);
+ZMK_SUBSCRIPTION(ui_link_assets, zmk_assets_changed);
+#endif /* CONFIG_ZMK_ASSETS */
+
+/* This core is the source of these, so re-publishing them is always safe — that is
+ * what heals a frame dropped while the peer was parked for a flash op.
+ */
+static void resync_host_state(void) {
     publish_keymap_layers();
     publish_layers();
     publish_macros();
     publish_pomo();
     publish_stats();
+    publish_battery();
+    zmk_ui_state_client_publish_time();
+#if IS_ENABLED(CONFIG_ZMK_ASSETS)
+    publish_assets();
+#endif
+}
+
+void zmk_ui_state_client_resync(bool with_peer_state) {
+    resync_host_state();
+
+    if (!with_peer_state) {
+        return;
+    }
+
+    /* The UI core authors these and this core only persists the echo, so its own
+     * copy is the truth until it is gone (a reboot or a `ui restart`).
+     */
     publish_display_cfg();
     publish_clock_cfg();
-    publish_battery();
-    publish_time();
     publish_theme();
+    publish_anim();
 }
 
 /* ---------------------------------------------------------------------
@@ -641,6 +751,19 @@ bool zmk_ui_state_client_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         if (IS_ENABLED(CONFIG_SETTINGS)) {
             zmk_settings_blob_save(UI_THEME_SETTINGS_SUBTREE "/" UI_THEME_SETTINGS_KEY, payload,
                                    len, "UI theme");
+        }
+        break;
+    }
+    case UI_T_U_ANIM_SET: {
+        if (len != sizeof(struct ui_d_anim_cfg)) {
+            return true;
+        }
+        memcpy(&cached_anim, payload, sizeof(cached_anim));
+        cached_anim_valid = true;
+
+        if (IS_ENABLED(CONFIG_SETTINGS)) {
+            zmk_settings_blob_save(UI_ANIM_SETTINGS_SUBTREE "/" UI_ANIM_SETTINGS_KEY, payload,
+                                   len, "UI anim");
         }
         break;
     }

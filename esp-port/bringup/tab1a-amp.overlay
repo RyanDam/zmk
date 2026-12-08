@@ -64,10 +64,11 @@
 
 	/* Responsiveness bench cells (see crumb_shm.h AMP_BENCH_*): core 1
 	 * writes its render/flush/touch timing, core 0's `crash` prints it.
+	 * The struct is the budget and grows; crumb.c BUILD_ASSERTs this reg covers it.
 	 */
 	amp_bench: amp-bench@3fce56a0 {
 		compatible = "mmio-sram";
-		reg = <0x3fce56a0 0x60>;
+		reg = <0x3fce56a0 0xa0>;
 	};
 
 	/* a19 UI bus counters (app/src/ui_link/transport.c): one slot per core in

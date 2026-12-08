@@ -1,0 +1,64 @@
+diff --git a/drivers/flash/flash_esp32.c b/drivers/flash/flash_esp32.c
+index cab7664a74..f30a649717 100644
+--- a/drivers/flash/flash_esp32.c
++++ b/drivers/flash/flash_esp32.c
+@@ -184,6 +184,25 @@ static int flash_esp32_write_check_enc(off_t address, const void *buffer, size_t
+ static bool aligned_flash_write(size_t dest_addr, const void *src, size_t size, bool erase);
+ static bool aligned_flash_erase(size_t addr, size_t size);
+ 
++/* Bench-only flash-op trace (bringup/patches/esp32-flash-op-trace.patch): last 16
++ * sector write/erase calls with duration in microseconds; weak copies in
++ * asset_store_bench when the driver is unpatched. Tag two ASCII chars, addr>>6, len.
++ */
++__weak volatile uint32_t zmk_fl_tr[16][4];
++__weak volatile uint32_t zmk_fl_tr_head;
++
++static void zmk_fl_trace(uint32_t tag, uint32_t a, uint32_t b, uint32_t c)
++{
++	uint32_t h = zmk_fl_tr_head;
++
++	zmk_fl_tr[h][0] = tag;
++	zmk_fl_tr[h][1] = a;
++	zmk_fl_tr[h][2] = b;
++	zmk_fl_tr[h][3] = c;
++	zmk_fl_tr_head = (h + 1U) % 16U;
++}
++
++
+ /* Auxiliary buffer to store the sector that will be partially written */
+ static uint8_t write_aux_buf[FLASH_SECTOR_SIZE] = {0};
+ 
+@@ -191,6 +210,16 @@ static uint8_t write_aux_buf[FLASH_SECTOR_SIZE] = {0};
+ static uint8_t erase_aux_buf[FLASH_SECTOR_SIZE] = {0};
+ 
+ static bool aligned_flash_write(size_t dest_addr, const void *src, size_t size, bool erase)
++{
++	uint32_t t0 = k_cycle_get_32();
++	bool r = aligned_flash_write_inner(dest_addr, src, size, erase);
++
++	zmk_fl_trace('W' | ('R' << 8), (uint32_t)dest_addr >> 6U, size,
++		    k_cyc_to_us_floor32(k_cycle_get_32() - t0));
++	return r;
++}
++
++static bool aligned_flash_write_inner(size_t dest_addr, const void *src, size_t size, bool erase)
+ {
+ 	bool flash_encryption_enabled = esp_efuse_is_flash_encryption_enabled();
+ 
+@@ -299,6 +328,16 @@ static bool erase_partial_sector(size_t addr, size_t sector_size, size_t erase_s
+ }
+ 
+ static bool aligned_flash_erase(size_t addr, size_t size)
++{
++	uint32_t t0 = k_cycle_get_32();
++	bool r = aligned_flash_erase_inner(addr, size);
++
++	zmk_fl_trace('E' | ('R' << 8), (uint32_t)addr >> 6U, size,
++		    k_cyc_to_us_floor32(k_cycle_get_32() - t0));
++	return r;
++}
++
++static bool aligned_flash_erase_inner(size_t addr, size_t size)
+ {
+ 	if (IS_ALIGNED(addr, FLASH_SECTOR_SIZE) && IS_ALIGNED(size, FLASH_SECTOR_SIZE)) {
+ 		/* A single erase operation is enough when all parameters are aligned */

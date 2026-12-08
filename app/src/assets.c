@@ -22,6 +22,11 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+#include <hal/cache_hal.h> /* per-core flash aperture invalidation */
+#include "assets_xip.h"    /* the aperture both images must agree on */
+#endif
+
 #include <zmk/assets.h>
 #include <zmk/events/assets_changed.h>
 
@@ -29,12 +34,23 @@ LOG_MODULE_REGISTER(zmk_assets, CONFIG_ZMK_LOG_LEVEL);
 
 #define ASSETS_NODE DT_NODELABEL(assets_partition)
 
-/* flash0 is the unbound soc-nv-flash pseudo-node on this port; the bound driver
- * is the chosen zephyr,flash-controller, and partition regs are absolute
- * addresses on it. */
-static const struct device *const flash_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
 static const uint32_t assets_base = DT_REG_ADDR(ASSETS_NODE);
 static const uint32_t assets_size = DT_REG_SIZE(ASSETS_NODE);
+
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+/* The UI image has no flash driver and must never drive MSPI, so the partition
+ * reaches this core only as an aperture the host core installs in *this* core's
+ * flash MMU table: reads become copies, the write paths become dead code, and an
+ * entry is addressed exactly like a built-in one (through `rom`).
+ */
+static bool xip_live;
+#else
+/* flash0 is the unbound soc-nv-flash pseudo-node on this port; the bound driver
+ * is the chosen zephyr,flash-controller, and partition regs are absolute
+ * addresses on it.
+ */
+static const struct device *const flash_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
+#endif
 
 /* Packed image format shared with scripts/display-assets/pack_assets.py: keep
  * in sync (magic carries the version). */
@@ -86,7 +102,15 @@ static int read_at(uint32_t off, void *buf, uint32_t len) {
     if (off > assets_size || len > assets_size - off) {
         return -EINVAL;
     }
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+    if (!xip_live) {
+        return -EAGAIN; /* the host core has not installed the aperture yet */
+    }
+    memcpy(buf, (const void *)(uintptr_t)(ASSETS_XIP_VIEW + off), len);
+    return 0;
+#else
     return flash_read(flash_dev, assets_base + off, buf, len);
+#endif
 }
 
 /* Guarded raw ops (uploader/GC only, aligned contracts) */
@@ -96,7 +120,11 @@ int zmk_assets_flash_write(uint32_t off, const void *buf, uint32_t len) {
         len > assets_size - off) {
         return -EINVAL; /* 4-byte aligned, in-partition only */
     }
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+    return -EROFS; /* the host core is the only MSPI writer */
+#else
     return flash_write(flash_dev, assets_base + off, buf, len);
+#endif
 }
 
 int zmk_assets_flash_erase(uint32_t off, uint32_t len) {
@@ -104,7 +132,11 @@ int zmk_assets_flash_erase(uint32_t off, uint32_t len) {
         len > assets_size - off) {
         return -EINVAL; /* sector-aligned, in-partition only */
     }
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+    return -EROFS;
+#else
     return flash_erase(flash_dev, assets_base + off, len);
+#endif
 }
 
 /* Read API (all snapshot under the table lock) */
@@ -220,10 +252,16 @@ static int probe_locked(void) {
     bool v2;
     int err;
 
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+    if (!xip_live) {
+        return -EAGAIN; /* the host core owns the mapping */
+    }
+#else
     if (!device_is_ready(flash_dev)) {
         LOG_ERR("flash controller not ready - assets offline");
         return -ENODEV;
     }
+#endif
 
     err = read_at(0, &header, sizeof(header));
     if (err != 0) {
@@ -341,7 +379,7 @@ static int assets_rebuild(void) {
     table_epoch++;
     table_count = table_seed_builtin();
     err = probe_locked();
-    if (err && err != -ENOENT) {
+    if (err != 0 && err != -ENOENT && err != -EAGAIN) {
         LOG_WRN("asset store offline (err %d) - %d built-in assets remain", err, table_count);
     }
     store_ready = table_count > 0;
@@ -478,6 +516,12 @@ static struct __packed {
 static struct k_mutex commit_lock;
 
 int zmk_assets_commit_entries(const struct zmk_asset_info *entries, int n) {
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+    ARG_UNUSED(entries);
+    ARG_UNUSED(n);
+
+    return -EROFS; /* the host core owns the manifest; this core only reads */
+#else
     uint32_t crc;
     int err;
 
@@ -569,11 +613,32 @@ int zmk_assets_commit_entries(const struct zmk_asset_info *entries, int n) {
 
     raise_zmk_assets_changed((struct zmk_assets_changed){.reason = ZMK_ASSETS_CHANGED});
     return 0;
+#endif
 }
 
 void zmk_assets_probe_early(void) { (void)assets_rebuild(); }
 
 int zmk_assets_reprobe(void) { return assets_rebuild(); }
+
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+/* The aperture is this core's cache-mapped view of flash, and the flash MMU
+ * table is per core: the host cannot drop the lines this core cached for a
+ * manifest or blob it has just rewritten, so the host's "store changed" note
+ * carries the invalidation as well as the re-probe.
+ */
+int zmk_assets_xip_refresh(void) {
+    cache_hal_invalidate_addr(ASSETS_XIP_VBASE, ASSETS_XIP_MAP_LEN);
+    xip_live = true;
+
+    int err = assets_rebuild();
+
+    if (err == 0 || err == -ENOENT) {
+        raise_zmk_assets_changed((struct zmk_assets_changed){.reason = ZMK_ASSETS_CHANGED});
+    }
+
+    return err;
+}
+#endif
 
 /* Quiesce handshake (GC support) */
 

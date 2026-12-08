@@ -76,7 +76,11 @@ static int send_frame(const zmk_studio_Response *resp) {
         return -EMSGSIZE;
     }
 
-    err = ui_send(UI_T_U_RPC, rsp_buf, stream.bytes_written);
+    /* The host is waiting on exactly this frame, and its RX ISR is masked while
+     * it is in a flash op: a refusal here is a 5 s stall on the other side, not a
+     * dropped byte. A duplicate reply is harmless — Studio matches by request id.
+     */
+    err = ui_send_wait(UI_T_U_RPC, rsp_buf, stream.bytes_written, 1000);
     k_mutex_unlock(&rpc_lock);
 
     return err;

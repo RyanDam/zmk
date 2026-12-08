@@ -31,6 +31,15 @@
 #include "../display/theme.h"
 #include <zmk/event_manager.h>
 #include <zmk/events/theme_changed.h>
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
+#include <zmk/assets.h>
+#include <zmk/events/anim_config_changed.h>
+#include "../display/anim.h"
+
+/* The wire carries asset names in a fixed field; both ends must agree. */
+_Static_assert(UI_ANIM_NAME_MAX == ZMK_ASSET_NAME_MAX, "ui_d_anim_cfg.name width drifted");
+#endif
 #endif
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
@@ -490,8 +499,16 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         }
         const struct ui_d_time_sync *m = (const struct ui_d_time_sync *)payload;
 
-        clock.epoch_offset_ms = (int64_t)m->epoch_s * 1000 - m->uptime_ms;
-        clock.uptime_ms = m->uptime_ms;
+        /* epoch_s is the sender's clock at send time; this core's uptime is a
+         * different kernel's clock, so the offset is stamped with the uptime read
+         * here. Subtracting the sender's uptime instead made every synced epoch
+         * come out behind by however long after the host this core started. One
+         * sample, because `uptime_ms` is defined as the sample the offset used.
+         */
+        int64_t now = k_uptime_get();
+
+        clock.epoch_offset_ms = (int64_t)m->epoch_s * 1000 - now;
+        clock.uptime_ms = now;
         clock.valid = true;
 
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_CLOCK_SCREEN)
@@ -516,6 +533,14 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         if (len == 1) {
             assets_generation = payload[0];
         }
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+        /* The art is on the host's flash, so this note means both "the aperture
+         * now holds it" and "the manifest moved". Only this core can drop its
+         * own cached lines for the window, so the refresh invalidates, re-probes
+         * and raises the local CHANGED event that reaps the players.
+         */
+        (void)zmk_assets_xip_refresh();
+#endif
         break;
     case UI_T_D_RPC:
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_RPC_SERVER)
@@ -544,6 +569,30 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
          * re-saves unchanged. Converges, no loop: nothing re-sends down.
          */
         zmk_display_theme_set(&theme);
+#endif
+        break;
+    }
+    case UI_T_D_ANIM: {
+        if (len != sizeof(struct ui_d_anim_cfg)) {
+            return true;
+        }
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
+        const struct ui_d_anim_cfg *m = (const struct ui_d_anim_cfg *)payload;
+
+        /* Same shape as the theme restore: applying raises the config event, the
+         * listener below relays the live value back up, the host re-saves it
+         * unchanged. Re-applying a resync would restyle the page and notify
+         * Studio for nothing, so an unchanged triple is left alone.
+         */
+        if (zmk_anim_bg_enabled() != (m->bg_enabled != 0)) {
+            zmk_anim_bg_set(m->bg_enabled != 0);
+        }
+        if (zmk_anim_tint_get() != m->tint_opa) {
+            zmk_anim_tint_set(m->tint_opa);
+        }
+        if (m->active[0] != '\0' && strcmp(zmk_anim_active_get(), m->active) != 0) {
+            zmk_anim_active_set(m->active);
+        }
 #endif
         break;
     }
@@ -629,6 +678,33 @@ static int theme_cfg_listener(const zmk_event_t *eh) {
 
 ZMK_LISTENER(ui_link_themecfg, theme_cfg_listener);
 ZMK_SUBSCRIPTION(ui_link_themecfg, zmk_display_theme_changed);
+#endif
+
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
+/* The anim triple has no settings store on this core either, so every change —
+ * glass, RPC, or the restore above — travels up for the host to save.
+ */
+static int anim_cfg_listener(const zmk_event_t *eh) {
+    const struct zmk_display_anim_config_changed *ev = as_zmk_display_anim_config_changed(eh);
+
+    if (ev) {
+        struct ui_d_anim_cfg m = {
+            .bg_enabled = ev->background_enabled ? 1 : 0,
+            .tint_opa = ev->tint_opa,
+        };
+
+        /* The activated asset has no event of its own and rides along here:
+         * activating one raises this event (see zmk_anim_active_set). */
+        snprintk(m.active, sizeof(m.active), "%s", zmk_anim_active_get());
+
+        ui_send(UI_T_U_ANIM_SET, &m, sizeof(m));
+    }
+
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(ui_link_animcfg, anim_cfg_listener);
+ZMK_SUBSCRIPTION(ui_link_animcfg, zmk_display_anim_config_changed);
 #endif
 
 #endif /* CONFIG_ZMK_UI_REMOTE */

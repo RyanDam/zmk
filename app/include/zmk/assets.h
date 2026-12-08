@@ -93,6 +93,18 @@ uint32_t zmk_assets_generation(void);
  *  the RPC thread while players are open. @retval 0 / -errno */
 int zmk_assets_reprobe(void);
 
+/** AMP UI image: drop this core's cached lines for the asset aperture the
+ *  host core maps, then probe and raise ZMK_ASSETS_CHANGED. First call also
+ *  marks the aperture addressable, so it is the store's real start here.
+ *  @retval 0 / -errno (-EAGAIN until the host has installed the aperture) */
+int zmk_assets_xip_refresh(void);
+
+/** Host side of that aperture: true once the partition is mapped into the UI
+ *  core's flash MMU table and read back from it. Reports the mapping so a
+ *  console (the host core is the only one with one) can show what the peer can
+ *  actually see. */
+bool zmk_assets_xip_installed(uint32_t *vaddr, uint32_t *paddr, uint32_t *len);
+
 /** True when the partition holds a legacy v1 image: the next manifest write
  *  must GC-compact first (v2's manifest is 4 bytes larger). */
 bool zmk_assets_legacy_image(void);

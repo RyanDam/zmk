@@ -59,8 +59,17 @@ int ui_transport_init(bool is_server, ui_rx_cb_t cb);
 
 /* flash_barrier.c (server role): arm the core-1 park ISR around PROCPU
  * flash ops (see esp-port/patches/0013 + app/src/ui_link/flash_barrier.c).
+ * Called once this image is up: an armed peer gets parked, and a core parked
+ * mid-boot does not finish that boot (see flash_barrier.c).
  */
 void zmk_ui_flash_barrier_install(void);
+
+/* flash_barrier.c (server role): re-give the `armed` flag after the PROCPU
+ * restarted alone. Its boot clears the shared block, and a live-but-unbelieved
+ * park ISR makes every later flash op run with the shared cache suspended under
+ * this core. Call from the PROCPU's READY frame, not from init.
+ */
+void zmk_ui_flash_barrier_rearm(void);
 
 /* flash_barrier.c (client role): true once after each PROCPU flash operation.
  * While one runs the peer is parked with its interrupts parked, so frames sent
@@ -69,15 +78,60 @@ void zmk_ui_flash_barrier_install(void);
  */
 bool zmk_ui_flash_barrier_missed_ops(void);
 
+/* flash_barrier.c (client role): allow that long for a peer to arm the park ISR
+ * before flash ops start running unprotected. Called at boot and again whenever
+ * the UI image is (re)started, since that is when a new peer needs the time.
+ */
+void zmk_ui_flash_barrier_expect_peer(uint32_t within_ms);
+
+/* flash_barrier.c (client role): retire the peer's `armed` flag when this core
+ * stops the UI image, so a flag from that boot cannot be believed by the next
+ * flash op. Pair it with zmk_ui_flash_barrier_expect_peer().
+ */
+void zmk_ui_flash_barrier_disarm(void);
+
+/* flash_barrier.c (client role): the handshake counters, for the console. `skip`
+ * counts ops that ran with the peer unparked and `missed_park` the subset where
+ * the peer was armed but did not park; both must stay 0 across a flash storm.
+ */
+struct ui_flash_barrier_counters {
+    uint32_t req;         /* flash ops started                               */
+    uint32_t ack;         /* ops the peer confirmed it parked for            */
+    uint32_t release;     /* ops the peer was released from                  */
+    uint32_t skip;        /* ops that ran with the peer unparked             */
+    uint32_t armed;       /* the peer's park ISR is connected                */
+    uint32_t resync;      /* ops done while frames to the peer were refused  */
+    uint32_t missed_park; /* armed peer failed to park (it was stuck)        */
+};
+
+void zmk_ui_flash_barrier_counters(struct ui_flash_barrier_counters *c);
+
+/* flash_barrier.c (client half only): 1 while this core has a flash op in progress,
+ * i.e. from before it masks interrupts and takes its cache down until after it puts
+ * them back. Read by the crash breadcrumb to date a fault against that window.
+ */
+extern volatile uint32_t zmk_amp_in_flash_op;
+
+/* client.c: republish this core's state to the UI image shortly now. Called from
+ * the barrier when an op ends, since that is the moment frames were refused.
+ */
+void zmk_ui_client_request_resync(void);
+
 /*
  * Send one message (<= UI_MSG_MAX payload). Returns 0 once the message
  * is latched in the peer's mbox buffer. The peer holds its busy flag for the
  * length of its RX ISR, so a refusal is retried here (counted once as
  * `tx_busy`); if it never clears, the peer is parked in a flash op or dead and
- * the frame is dropped (`tx_dropped`, -EBUSY): state converges again through
- * the resync that follows the flash op, so callers must not queue a re-send.
+ * the frame is dropped (`tx_dropped`, -EBUSY). A frame that must not be missed is
+ * `ui_send_wait`; host-authored state otherwise converges at the resync that
+ * follows the flash op, so a caller must not queue a re-send of its own.
  */
 int ui_send(uint8_t type, const void *data, size_t len);
+
+/* ui_send, but a refusal is retried for that long instead of dropping the frame.
+ * Callers that may sleep only (see ui_send_wait in transport.c).
+ */
+int ui_send_wait(uint8_t type, const void *data, size_t len, uint32_t within_ms);
 
 /* This core's counters, as a snapshot (they may live in memory the peer
  * writes, so they are not handed out as a pointer).

@@ -184,6 +184,17 @@ config ZMK_STUDIO_ASSET_UPLOAD
       real delete_asset. Only meaningful with a writable assets
       partition (Coban Tab 1a).
 
+config ZMK_ASSET_STORE_BENCH
+    bool "Bench shell command that drives the asset uploader"
+    depends on ZMK_STUDIO_ASSET_UPLOAD && SHELL
+    default n
+    help
+      Adds `storechurn <kb> <rounds>`, which feeds a synthetic GIF through the
+      uploader's own state machine (staging ring, the upload work queue's
+      erase/program/commit, the CRC read-back, the GC) with no Studio transport,
+      so a fault in that path reaches a console. It writes and erases the assets
+      partition, so no product build enables it.
+
 endif
 
 endif

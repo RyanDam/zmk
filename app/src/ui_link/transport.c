@@ -109,6 +109,14 @@ static void rx_fn(struct k_work *work) {
     }
 }
 
+/* Copied through statics: a whole frame is held here, and this ISR runs on the
+ * per-core interrupt stack where a `struct rx_item` local would eat over half of
+ * it. This core's own mbox ISR is the only user of these buffers and it does not
+ * nest, so a static is exactly as private as the local was.
+ */
+static struct rx_item rx_isr_item;
+static struct rx_item rx_isr_oldest;
+
 static void rx_isr(const struct device *dev, mbox_channel_id_t channel_id, void *user_data,
                    struct mbox_msg *msg) {
     ARG_UNUSED(dev);
@@ -128,7 +136,7 @@ static void rx_isr(const struct device *dev, mbox_channel_id_t channel_id, void 
         return;
     }
 
-    struct rx_item item;
+    struct rx_item *item = &rx_isr_item;
     const uint8_t *frame = msg->data;
     uint16_t len = (uint16_t)frame[1] | ((uint16_t)frame[2] << 8);
 
@@ -138,21 +146,19 @@ static void rx_isr(const struct device *dev, mbox_channel_id_t channel_id, void 
         return;
     }
 
-    item.type = frame[0];
-    item.len = len;
+    item->type = frame[0];
+    item->len = len;
     link_slots[link_me].last_rx = frame[0];
-    memcpy(item.payload, frame + UI_FRAME_HDR, len);
+    memcpy(item->payload, frame + UI_FRAME_HDR, len);
 
-    if (k_msgq_put(&rx_msgq, &item, K_NO_WAIT) != 0) {
+    if (k_msgq_put(&rx_msgq, item, K_NO_WAIT) != 0) {
         /* Room is made by discarding the oldest frame, not this one: what
          * travels here is state that the next frame supersedes, so the stale
          * frame is the worthless one.
          */
-        struct rx_item oldest;
-
-        if (k_msgq_get(&rx_msgq, &oldest, K_NO_WAIT) == 0) {
+        if (k_msgq_get(&rx_msgq, &rx_isr_oldest, K_NO_WAIT) == 0) {
             stats->rx_dropped++;
-            (void)k_msgq_put(&rx_msgq, &item, K_NO_WAIT);
+            (void)k_msgq_put(&rx_msgq, item, K_NO_WAIT);
         } else {
             stats->rx_dropped++;
         }
@@ -167,6 +173,28 @@ static void rx_isr(const struct device *dev, mbox_channel_id_t channel_id, void 
  * afford that next to the publishers' own frames.
  */
 static uint8_t tx_frame[UI_FRAME_MAX];
+
+/* Send, waiting out a peer that cannot take the frame right now. A refusal that
+ * outlives the peer's RX ISR means its cache is down in a flash op, and that ends
+ * with the op — so a frame the caller cannot afford to lose waits here instead of
+ * being dropped. Only for contexts that may sleep; a duplicate re-send is safe
+ * only when the receiver matches by id or the payload is idempotent.
+ */
+int ui_send_wait(uint8_t type, const void *data, size_t len, uint32_t within_ms) {
+    int64_t deadline = k_uptime_get() + (int64_t)within_ms;
+    int err;
+
+    do {
+        err = ui_send(type, data, len);
+        if (err == 0 || err != -EBUSY) {
+            return err;
+        }
+
+        k_msleep(5);
+    } while (k_uptime_get() < deadline);
+
+    return err;
+}
 
 int ui_send(uint8_t type, const void *data, size_t len) {
     if (len > UI_MSG_MAX) {

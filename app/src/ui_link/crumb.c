@@ -27,6 +27,7 @@
 #include <esp_attr.h>
 
 #include "crumb_shm.h"
+#include "transport.h"
 
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)
 
@@ -61,6 +62,24 @@ BUILD_ASSERT(DT_NODE_HAS_STATUS(DT_NODELABEL(amp_stage), okay) &&
                  DT_REG_ADDR(DT_NODELABEL(amp_stage)) == (uintptr_t)AMP_STAGE_BASE &&
                  sizeof(struct amp_stage) == DT_REG_SIZE(DT_NODELABEL(amp_stage)),
              "AMP_STAGE_BASE does not match &amp_stage reg");
+/* The snapshot shares &amp_crumb's reg with the two slots: it must fit inside it and
+ * stop before &amp_stage, or a fault record silently writes over boot progress.
+ */
+BUILD_ASSERT(AMP_FATAL_BASE + sizeof(struct amp_fatal) <=
+                 DT_REG_ADDR(CRUMB_NODE) + DT_REG_SIZE(CRUMB_NODE),
+             "amp_fatal overruns &amp_crumb reg");
+BUILD_ASSERT(AMP_FATAL_BASE + sizeof(struct amp_fatal) <= (uintptr_t)AMP_STAGE_BASE,
+             "amp_fatal overruns &amp_stage");
+/* `spare` is the last thing in the slot, so an index past it lands in whichever block
+ * follows this core's slot: writing a progress cell there silently overwrites another
+ * record's magic word, and a crash with its magic gone reads back as no crash.
+ */
+BUILD_ASSERT(AMP_SPARE_LAST < ARRAY_SIZE(((struct amp_crumb *)0)->spare),
+             "core 1 progress cell index runs past struct amp_crumb::spare");
+BUILD_ASSERT(DT_NODE_HAS_STATUS(DT_NODELABEL(amp_bench), okay) &&
+                 DT_REG_ADDR(DT_NODELABEL(amp_bench)) == (uintptr_t)AMP_BENCH_BASE &&
+                 sizeof(struct amp_bench) <= DT_REG_SIZE(DT_NODELABEL(amp_bench)),
+             "AMP_BENCH_BASE / &amp_bench reg does not cover struct amp_bench");
 
 #if IS_ENABLED(CONFIG_SOC_ESP32S3_APPCPU)
 #define MY_CRUMB (&((volatile struct amp_crumb *)AMP_CRUMB_BASE)[1])
@@ -79,17 +98,132 @@ static bool crumb_valid(uint32_t magic) {
            magic == AMP_CRUMB_WHY_RELAY;
 }
 
-/* `_cpu` and the vector table, straight from the core that is dying: they say
- * whether it had its kernel context and vectors up at all.
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+/* For a shape that faults with no console attached: hand out the records `crash`
+ * prints so a bench command can carry them back over the Studio wire. Reads only —
+ * clearing stays with `crash`, so the records survive until someone asks for them.
  */
-static void crumb_read_sr(uint32_t *zsr_cpu, uint32_t *vecbase) {
+bool zmk_tab1a_crumb_copy(unsigned core, struct amp_crumb *out) {
+    const volatile struct amp_crumb *crumbs = (const volatile struct amp_crumb *)AMP_CRUMB_BASE;
+
+    if (core > 1 || !crumb_valid(crumbs[core].magic)) {
+        return false;
+    }
+
+    *out = crumbs[core];
+
+    return true;
+}
+
+bool zmk_tab1a_fatal_copy(struct amp_fatal *out) {
+    const volatile struct amp_fatal *f = (const volatile struct amp_fatal *)AMP_FATAL_BASE;
+
+    if (f->magic != AMP_FATAL_MAGIC) {
+        return false;
+    }
+
+    *out = *f;
+
+    return true;
+}
+#endif
+
+/* `_cpu`, the vector table and the window state, straight from the core that is dying:
+ * the first two say whether it had its kernel context and vectors up at all. Every
+ * helper the fatal path reaches needs IRAM_ATTR: this code is the one thing that has to
+ * work with the flash cache suspended, and inlining is not a section guarantee.
+ */
+static IRAM_ATTR void crumb_read_sr(uint32_t *zsr_cpu, uint32_t *vecbase, uint32_t *windowstart,
+                                    uint32_t *windowbase) {
     __asm__ __volatile__("rsr %0, misc1" : "=r"(*zsr_cpu));
     __asm__ __volatile__("rsr %0, vecbase" : "=r"(*vecbase));
+
+    /* Optional: only the fault context's own window state means anything, and by the
+     * time the kernel's fatal hook runs, this core has already called through C.
+     */
+    if (windowstart != NULL) {
+        __asm__ __volatile__("rsr %0, windowstart" : "=r"(*windowstart));
+    }
+
+    if (windowbase != NULL) {
+        __asm__ __volatile__("rsr %0, windowbase" : "=r"(*windowbase));
+    }
 }
+
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+/* Bytes at the stack's low end still holding the init pattern: the walk the kernel
+ * does for `unused_cstack_size`, open-coded because this runs inside a fatal handler,
+ * where every call is a code fetch and a code fetch is the thing being investigated.
+ * The bounds are not paranoia: a thread with a wild `stack_info` would otherwise turn
+ * the walk into reads of whatever follows internal SRAM, and a fault here loses the
+ * whole record.
+ */
+/* Internal SRAM only: whether a pointer came from a thread or is whatever a corrupted
+ * register says it is, and a fatal handler cannot tell without looking.
+ */
+static IRAM_ATTR bool crumb_in_dram(const void *p) {
+    uintptr_t a = (uintptr_t)p;
+
+    return a >= DT_REG_ADDR(DT_NODELABEL(sram1)) &&
+           a <= DT_REG_ADDR(DT_NODELABEL(sram2)) + DT_REG_SIZE(DT_NODELABEL(sram2));
+}
+
+static IRAM_ATTR uint32_t crumb_stack_free(const uint8_t *start, uint32_t size) {
+    const volatile uint32_t *w = (const volatile uint32_t *)start;
+    uint32_t words;
+    uint32_t i = 0;
+
+    if (!crumb_in_dram(start) || size == 0U || size > 8192U || ((uintptr_t)start & 3U) != 0U) {
+        return 0U;
+    }
+
+    words = size / sizeof(uint32_t);
+
+    while (i < words && w[i] == 0xaaaaaaaaU) {
+        i++;
+    }
+
+    return i * sizeof(uint32_t);
+}
+
+/* What the dying core could still see about itself. Data reads only: the thread
+ * object names itself offline (`_k_thread_<name>`), so its address is enough and no
+ * string in flash-mapped rodata has to be dereferenced here.
+ */
+static IRAM_ATTR void crumb_fatal_snapshot(const _xtensa_irq_bsa_t *bsa, uint32_t zsr_cpu) {
+    volatile struct amp_fatal *f = (volatile struct amp_fatal *)AMP_FATAL_BASE;
+    struct k_thread *self = k_current_get();
+    uint32_t sp;
+
+    __asm__ __volatile__("mov %0, sp" : "=r"(sp));
+
+    f->core = zsr_cpu;
+    f->seq = 1U;
+    f->live_sp = sp;
+    f->fault_sp = (uint32_t)((uintptr_t)bsa + sizeof(*bsa));
+#if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_CLIENT)
+    f->in_op = zmk_amp_in_flash_op;
+#else
+    f->in_op = 0U; /* only the client half runs flash ops; the UI image never holds the bus */
+#endif
+    f->thread = (uint32_t)(uintptr_t)self;
+
+#if IS_ENABLED(CONFIG_THREAD_STACK_INFO)
+    if (crumb_in_dram(self)) {
+        f->stk_start = (uint32_t)(uintptr_t)self->stack_info.start;
+        f->stk_size = self->stack_info.size;
+        f->stk_free = crumb_stack_free(self->stack_info.start, self->stack_info.size);
+    }
+#endif
+
+    f->magic = AMP_FATAL_MAGIC;
+}
+#endif /* CONFIG_ZMK_ASSET_STORE_BENCH */
 
 IRAM_ATTR void xtensa_fatal_breadcrumb(const _xtensa_irq_bsa_t *bsa, int cause) {
     volatile struct amp_crumb *c = MY_CRUMB;
     uint32_t zsr_cpu, vecbase;
+    uint32_t windowstart, windowbase;
 
     if (crumb_valid(c->magic)) {
         if (c->magic == AMP_CRUMB_WHY_FATAL) {
@@ -99,21 +233,28 @@ IRAM_ATTR void xtensa_fatal_breadcrumb(const _xtensa_irq_bsa_t *bsa, int cause) 
         return;
     }
 
-    crumb_read_sr(&zsr_cpu, &vecbase);
+    crumb_read_sr(&zsr_cpu, &vecbase, &windowstart, &windowbase);
     c->cause = (uint32_t)cause;
     c->epc1 = (uint32_t)bsa->pc;
     c->depc = 0U; /* not a double exception: handling did not fault */
     c->excvaddr = (uint32_t)bsa->excvaddr;
     c->ps = (uint32_t)bsa->ps;
     c->sar = (uint32_t)bsa->sar;
-    c->sp = (uint32_t)bsa->scratch; /* the arch's name for the saved SP */
+    c->sp = (uint32_t)bsa->scratch; /* NOT the SP: the entry stashes its C handler here */
     c->a0 = (uint32_t)bsa->a0;
     c->a2 = (uint32_t)bsa->a2;
     c->a3 = (uint32_t)bsa->a3;
     c->zsr_cpu = zsr_cpu;
     c->vecbase = vecbase;
+    c->windowstart = windowstart;
+    c->windowbase = windowbase;
     c->seq = 1U;
     c->magic = AMP_CRUMB_WHY_FATAL;
+
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+    /* Last, so a fault inside the snapshot cannot lose the record above it. */
+    crumb_fatal_snapshot(bsa, zsr_cpu);
+#endif
 }
 
 /*
@@ -127,7 +268,7 @@ IRAM_ATTR void zmk_tab1a_crumb_reason(uint32_t reason) {
     if (!crumb_valid(c->magic)) {
         uint32_t zsr_cpu, vecbase;
 
-        crumb_read_sr(&zsr_cpu, &vecbase);
+        crumb_read_sr(&zsr_cpu, &vecbase, NULL, NULL);
         c->zsr_cpu = zsr_cpu;
         c->vecbase = vecbase;
         c->seq = 1U;
@@ -308,10 +449,6 @@ static void print_progress(const struct shell *sh, const volatile struct amp_cru
                 (c->spare[AMP_SPARE_TOUCH_EV] >> 22) & 0x3FFU,
                 (c->spare[AMP_SPARE_TOUCH_EV] >> 12) & 0x3FFU,
                 c->spare[AMP_SPARE_TOUCH_EV] & 0xFFFU);
-    shell_print(sh, "  pointer indevs: %u, first is bench: %s, read_cb polls %u",
-                (c->spare[AMP_SPARE_INDEV_DIAG] >> 12) & 0xFU,
-                (c->spare[AMP_SPARE_INDEV_DIAG] & (1U << 24)) != 0U ? "yes" : "NO",
-                c->spare[AMP_SPARE_INDEV_DIAG] & 0xFFFU);
     shell_print(sh, "  panel frame trace [stage|mode|cmd|errno]: 0x%08lx",
                 (unsigned long)c->spare[AMP_SPARE_TRACE]);
     shell_print(sh, "  render buffers: %u B of the PSRAM slice", c->spare[AMP_SPARE_SLICE_USED]);
@@ -355,6 +492,10 @@ static void print_bench(const struct shell *sh) {
                 b->cell[AMP_BENCH_PAT], (int)b->cell[AMP_BENCH_PAT_ERR]);
     shell_print(sh, "  shadow readback 0x%x — must be wire-order colour twice (red 0x00f800f8)",
                 b->cell[AMP_BENCH_PAT_RD]);
+    shell_print(sh, "  pointer indevs: %u, first is bench: %s, read_cb polls %u",
+                (b->cell[AMP_BENCH_INDEV_DIAG] >> 12) & 0xFU,
+                (b->cell[AMP_BENCH_INDEV_DIAG] & (1U << 24)) != 0U ? "yes" : "NO",
+                b->cell[AMP_BENCH_INDEV_DIAG] & 0xFFFU);
     {
         uint32_t res = b->cell[AMP_BENCH_ACT_RES];
 
@@ -436,6 +577,29 @@ static int cmd_benchpat(const struct shell *sh, size_t argc, char **argv) {
 SHELL_CMD_REGISTER(benchpat, NULL, "bench: solid colour — n=LVGL route, d*=driver-direct",
                    cmd_benchpat);
 
+/* Core 0's stack high-water marks (asset_store_bench.c publishes them): `used` is the
+ * deepest the stack has ever been, and a stack that reached its limit shows as a
+ * corrupt frame in whatever stack region is packed next to it.
+ */
+static void print_stacks(const struct shell *sh) {
+    const volatile struct amp_bench *b = (const volatile struct amp_bench *)AMP_BENCH_BASE;
+
+    if (b->cell[AMP_BENCH_STK_MAGIC] != AMP_STACK_MAGIC) {
+        shell_print(sh, "stacks: not sampled");
+        return;
+    }
+
+    for (unsigned int i = 0; i < AMP_BENCH_STK_N; i++) {
+        uint32_t free = b->cell[AMP_BENCH_STK0_FREE + (2 * i)];
+
+        shell_print(sh, "  stack 0x%08x: %u B never touched", b->cell[AMP_BENCH_STK0_STK + (2 * i)],
+                    free);
+    }
+
+    shell_print(sh, "  interrupt stack: %u of %u B never touched", b->cell[AMP_BENCH_STK_ISR],
+                b->cell[AMP_BENCH_STK_ISR_SZ]);
+}
+
 static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     const volatile struct amp_crumb *crumbs = (const volatile struct amp_crumb *)AMP_CRUMB_BASE;
 
@@ -447,6 +611,7 @@ static int cmd_crash(const struct shell *sh, size_t argc, char **argv) {
     print_stage(sh);
     print_progress(sh, &crumbs[1]);
     print_bench(sh);
+    print_stacks(sh);
 
     return 0;
 }

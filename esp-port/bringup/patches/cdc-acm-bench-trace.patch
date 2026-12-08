@@ -1,0 +1,35 @@
+diff --git a/subsys/usb/device_next/class/usbd_cdc_acm.c b/subsys/usb/device_next/class/usbd_cdc_acm.c
+index 20722506de..a79799b78c 100644
+--- a/subsys/usb/device_next/class/usbd_cdc_acm.c
++++ b/subsys/usb/device_next/class/usbd_cdc_acm.c
+@@ -855,7 +855,11 @@ static void cdc_acm_rx_fifo_handler(struct k_work *work)
+ 		}
+ 
+ 		/* Shrink the buffer size if operating on a full speed bus */
+-		buf->size = MIN(cdc_acm_get_bulk_mps(c_data), buf->size);
++		/* Bench patch (bringup/patches/cdc-acm-multipacket-rx.patch): keep
++		 * multi-packet transfers so the OUT endpoint stays armed across many packets
++		 * instead of disabling and NAKing after every one.
++		 */
++		buf->size = MIN(512, buf->size);
+ 
+ 		bi = udc_get_buf_info(buf);
+ 		bi->ep = cdc_acm_get_bulk_out(c_data);
+@@ -864,6 +868,8 @@ static void cdc_acm_rx_fifo_handler(struct k_work *work)
+ 			net_buf_unref(buf);
+ 			break;
+ 		}
++		extern volatile uint32_t zmk_udc_cnt[8];
++		zmk_udc_cnt[5]++;
+ 	}
+ }
+ 
+@@ -1560,7 +1566,7 @@ const static struct usb_desc_header *const cdc_acm_hs_desc_##n[] = {		\
+ 			    CDC_ACM_TX_BUF_COUNT(n), USBD_MAX_BULK_MPS,		\
+ 			    sizeof(struct udc_buf_info), NULL);			\
+ 	UDC_BUF_POOL_DEFINE(cdc_acm_rx_pool_##n,				\
+-			    CDC_ACM_RX_BUF_COUNT(n), USBD_MAX_BULK_MPS,		\
++			    CDC_ACM_RX_BUF_COUNT(n), 512,		\
+ 			    sizeof(struct udc_buf_info), NULL);			\
+ 										\
+ 	static const struct cdc_acm_uart_config uart_config_##n = {		\
