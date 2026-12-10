@@ -100,6 +100,24 @@
 #define AMP_FATAL_MAGIC 0x5a1b3300
 
 /*
+ * Flash-op beacon (bench only): the uploader stamps each erase/write into the
+ * unused tail of the fatal-snapshot block — shm0 cells have proven they
+ * survive every warm reset (that is how fault records arrive) — so a reboot
+ * that writes no crash record still says which flash op was in flight. The
+ * RTC store registers were the first home: writes never landed there, reads
+ * answered 40000000 regardless. Writing `commit` last publishes the record;
+ * the readout clears it, so the evidence survives exactly one read.
+ */
+#define AMP_FLS_BCN_BASE (AMP_STAGE_BASE - 0x18) /* last 6 words before &amp_stage */
+#define AMP_FLS_BCN_MAGIC 0x464c5348             /* "HSLF" little-endian */
+#define AMP_FLS_BCN_OP 0    /* op: 0 erase 1 write 2 commit; 0x100 bit set = it finished */
+#define AMP_FLS_BCN_ADDRW 1 /* flash address of the op */
+#define AMP_FLS_BCN_LEN 2
+#define AMP_FLS_BCN_ACC 3    /* bytes accepted by the RPC thread at the time */
+#define AMP_FLS_BCN_TICK 4   /* k_uptime milliseconds at the stamp */
+#define AMP_FLS_BCN_COMMIT 5 /* AMP_FLS_BCN_MAGIC when the cells above are valid */
+
+/*
  * Responsiveness bench cells: the UI core's render/flush/touch pipeline,
  * written by appcpu_psram.c, read by the host's `crash`. Separate fixed block:
  * the crumb slot is exactly 0x80 and these need room to grow.
@@ -148,6 +166,62 @@
 #define AMP_ACT_DONE 0x80U
 #define AMP_BENCH_INDEV_DIAG                                                                       \
     24 /* pointer indevs: [24]=first cb is bench, [15:12]=count, [11:0]=read_cb polls */
+/* shm0 above `user_dram_end` is SoC-reserved and only partly borrowable: cells
+ * below 0x3fce5800 hold writes across warm resets and nothing else touches
+ * them, while cells from 0x3fce5800 up answer with values that change between
+ * boots (SoC-owned). Every cell index here must stay at or below 87, and the
+ * appcpu's boot-time clear of `cell` must never reach past 0x3fce5800 either.
+ */
+#define AMP_BENCH_LAST 87
+
+/* RPC-thread instruments for the upload-crash hunt (rpc.c, asset_upload.c):
+ * aggregates, not last-values — the post-crash boot's own RPC traffic would
+ * overwrite a single-value latch, and totals answer whether the payload
+ * travelled through the ring read-callback at all.
+ */
+#define AMP_BENCH_RCB_MAGIC 45
+#define AMP_RCB_LATCH 0x52504348U /* "RPCH" */
+#define AMP_BENCH_RCB_ENTRY 46    /* rpc_read_cb entries, incl. one still blocked in the wait */
+#define AMP_BENCH_RCB_CALLS 47    /* rpc_read_cb returns */
+#define AMP_BENCH_RCB_MAXCNT 48   /* largest single count requested */
+#define AMP_BENCH_RCB_TOTAL 49    /* total bytes written by returned calls */
+#define AMP_BENCH_RCB_HBUF 35     /* last four read_cb buf pointers, ringed by entry index */
+#define AMP_BENCH_RCB_HCNT 39     /* ... and their counts */
+#define AMP_BENCH_RCB_CB 43       /* stream->callback of the latest entry */
+#define AMP_BENCH_RCB_ST 44       /* ... and stream->state */
+#define AMP_BENCH_UPL_BASE 50     /* data, len, accepted, put, seq, first payload word */
+/* Payload-mirror scan (crumb.c fatal hook): every contiguous copy of the
+ * in-flight upload chunk found in internal SRAM at the fault, each as a
+ * (dst, src, len) triple. The crash frames held a second, raw (unescaped)
+ * copy of the chunk, so the deltas (dst - src) say which copy path wrote
+ * where — a delta is a function, an address range is not.
+ */
+#define AMP_BENCH_PSCAN_MAGIC 56    /* AMP_PSCAN_LATCH once a scan published */
+#define AMP_PSCAN_LATCH 0x5053434EU /* "PSCN" */
+#define AMP_BENCH_PSCAN_ANCHOR 57   /* the chunk bytes the scan searched for */
+#define AMP_BENCH_PSCAN_RUNS 58     /* triples published below */
+#define AMP_BENCH_PSCAN_RUN0 59     /* ... longest first */
+#define AMP_BENCH_PSCAN_MAX 3       /* 3 triples, then the raw window below the SP */
+#define AMP_BENCH_PSCAN_WIN 68      /* fault_sp-0x40 .. fault_sp: the poison's floor */
+#define AMP_BENCH_PSCAN_WIN_N 16
+#define AMP_BENCH_PSCAN_BUF 86 /* the read_cb destination in flight at the fault */
+#define AMP_BENCH_PSCAN_CNT 87
+/* 84: DBREAK self-test marker — armed-and-tested in a warm-reboot-surviving cell so
+ * a broken watchpoint chain shows up as "booted clean" once per flash, not forever.
+ */
+#define AMP_BENCH_WP_TEST 84
+#define AMP_BENCH_WP_TESTED 0xA5U
+#define AMP_BENCH_WP_CTL 85 /* DBREAKC0 readback right after arming */
+
+/* Stall sentinel (asset_store_bench.c): when an upload session is open yet its
+ * decode and accepted counters sit frozen, a timer publishes a packed map of
+ * the threads that make an upload move — plus the upload/transport counters —
+ * into the payload-scan cell block (the scan skips while these are live), then
+ * panics. The panic forces the one reset that preserves shm: a stall is
+ * otherwise invisible, because the host can only read this side through an RPC
+ * that is part of what stopped.
+ */
+#define AMP_STALL_LATCH 0x5354414CU /* "STAL" */
 
 #ifndef _ASMLANGUAGE
 
@@ -166,7 +240,10 @@
 #define AMP_BENCH_STK_MAGIC 25 /* AMP_STACK_MAGIC once the sampler has published */
 #define AMP_BENCH_STK_ISR 26   /* interrupt stack: bytes never touched */
 #define AMP_BENCH_STK_ISR_SZ 27
-#define AMP_BENCH_STK_N 28     /* sample rows below that hold a stack */
+#define AMP_BENCH_STK_N                                                                            \
+    3 /* sample rows below that hold a stack: three, the number of                                 \
+       * named STKn cells the readout prints. */
+
 #define AMP_BENCH_STK0_FREE 29 /* least free bytes ever seen, of AMP_BENCH_STK_N rows */
 #define AMP_BENCH_STK0_STK 30  /* that stack's base address */
 #define AMP_BENCH_STK1_FREE 31
@@ -176,8 +253,15 @@
 #define AMP_STACK_MAGIC 0x5a1b4400U
 
 struct amp_bench {
-    volatile uint32_t cell[40];
+    /* Sized to the borrowable shm0 window, not to wishful thinking: the UI
+     * core clears ARRAY_SIZE(cell) at boot, so a longer array would write
+     * into SoC-owned memory (see AMP_BENCH_LAST).
+     */
+    volatile uint32_t cell[88];
 };
+
+BUILD_ASSERT(AMP_BENCH_BASE + sizeof(struct amp_bench) <= 0x3fce5800U,
+             "bench cells must stay below the SoC-owned shm0 tail");
 
 /*
  * What the faulting core could see about itself, beyond the register frame: the
@@ -201,10 +285,18 @@ struct amp_fatal {
      * interrupted context's registers between the BSA and the frame it interrupted, so
      * the BSA's end is the interrupted SP (debug_helpers_asm.S:37 does the same to
      * unwind). With the extent above, "was this the bottom of the thread's stack" is a
-     * subtraction. The high registers themselves are not recoverable here: asking for a
-     * window spill is not something a fault handler may do.
+     * subtraction.
      */
     volatile uint32_t fault_sp;
+    /* The interrupted frame itself: the words at and above the faulting SP, so the
+     * spill slots and locals are seen as memory held them at the fault, as opposed
+     * to what the surviving registers say they passed. A NULL store address (the
+     * a15 crashes) is one bug if the slot holds NULL and another if it holds a
+     * pointer — window state versus data flow. Reads are guarded to internal SRAM:
+     * a wild SP must not make the dying core touch peripheral or flash-mapped
+     * memory from inside the fatal handler.
+     */
+    volatile uint32_t frame[14];
 };
 
 #include <stdint.h>

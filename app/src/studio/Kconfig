@@ -195,6 +195,40 @@ config ZMK_ASSET_STORE_BENCH
       so a fault in that path reaches a console. It writes and erases the assets
       partition, so no product build enables it.
 
+config ZMK_ASSET_BENCH_NOFLASH
+    bool "Bench: asset erase/write answer OK without touching the flash"
+    depends on ZMK_ASSET_STORE_BENCH
+    default n
+    help
+      Crash-isolation switch for the a15 upload hunt: the guarded raw ops
+      succeed without any flash operation, so the upload state machine, RPC
+      path and staging ring keep running but the erase/program cache-suspend
+      windows disappear. If the mid-upload crash follows this switch off,
+      the flash op itself (not the traffic around it) is the trigger.
+      Uploaded data is garbage and the final read-back fails: bench only.
+
+config ZMK_ASSET_BENCH_DBREAK
+    bool "Bench: hardware store-watchpoints on the crash copy's landing zones"
+    depends on ZMK_ASSET_STORE_BENCH && ZMK_TAB1A_CRUMB && SOC_ESP32S3
+    default n
+    help
+      Arms the core's two data-breakpoint units on 512-byte windows around the
+      two buffers the payload-mirror scan found holding the in-flight request,
+      and turns the debug interrupt into a fatal, so the first poisoned store
+      faults with its own epc instead of being discovered later. Bench only.
+
+config ZMK_ASSET_BENCH_STALLWDT
+    bool "Bench: snapshot the moving parts and panic when an upload stalls"
+    depends on ZMK_ASSET_STORE_BENCH && ZMK_TAB1A_CRUMB
+    default n
+    help
+      A 1 s timer watches open upload sessions: when the decode and accepted
+      counters stay frozen for eight ticks, it publishes each upload participant
+      thread's state plus the upload/transport counters into shm, then panics.
+      The panic forces the one reset that keeps shm — a stall is otherwise
+      invisible, because the host reads this side only through the RPC that
+      stopped. Bench only.
+
 endif
 
 endif

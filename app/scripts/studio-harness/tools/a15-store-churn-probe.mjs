@@ -66,7 +66,7 @@ let otherNotes = 0;
 client.onNotification((n) => {
   const p = notificationPayload(n, "assets").uploadProgress;
   if (p) {
-    progress.push(Number(p.acceptedBytes ?? 0));
+    progress.push(Number(p.accepted ?? 0));
   } else {
     otherNotes++;
   }

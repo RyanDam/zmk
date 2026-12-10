@@ -26,6 +26,8 @@
 
 #include <esp_attr.h>
 
+#include <zmk/studio/rpc.h>
+
 #include "crumb_shm.h"
 #include "transport.h"
 
@@ -186,9 +188,117 @@ static IRAM_ATTR uint32_t crumb_stack_free(const uint8_t *start, uint32_t size) 
     return i * sizeof(uint32_t);
 }
 
-/* What the dying core could still see about itself. Data reads only: the thread
- * object names itself offline (`_k_thread_<name>`), so its address is enough and no
- * string in flash-mapped rodata has to be dereferenced here.
+/* The in-flight chunk leaves a copy wherever a copy ran with a bad destination, so
+ * at the fault walk internal SRAM for every mirror of it and keep the extents: the
+ * longest runs are the ones to explain, so the list keeps them. Reads are byte-wise
+ * because the chunk sits at req+0x12, word-misaligned, so a mirror's bytes cross
+ * every grid. The probes sit at chunk+40 and chunk+52: the stack poison seen so far
+ * spans only chunk[17..90), so probes outside that window walk right past it; 64
+ * bits of GIF-compressed payload across 512 KiB still name the copies exactly.
+ */
+static IRAM_ATTR uint32_t crumb_rd4(const volatile uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static IRAM_ATTR void crumb_payload_scan(volatile struct amp_bench *b, uintptr_t anchor,
+                                         uintptr_t fault_sp) {
+    if (b->cell[AMP_BENCH_PSCAN_MAGIC] == AMP_STALL_LATCH) {
+        return; /* the stall sentinel published its own map into these cells */
+    }
+
+    uintptr_t lo = DT_REG_ADDR(DT_NODELABEL(sram1));
+    uintptr_t hi = DT_REG_ADDR(DT_NODELABEL(sram2)) + DT_REG_SIZE(DT_NODELABEL(sram2));
+    unsigned int runs = 0;
+
+    b->cell[AMP_BENCH_PSCAN_ANCHOR] = (uint32_t)anchor;
+    b->cell[AMP_BENCH_PSCAN_RUNS] = 0U;
+
+    /* Below the faulting SP lies the poison's floor, never dumped raw until now:
+     * words there are the missing half of the run the frame[] slot captured above.
+     */
+    for (unsigned int i = 0; i < AMP_BENCH_PSCAN_WIN_N; i++) {
+        const volatile uint32_t *src =
+            (const volatile uint32_t *)(uintptr_t)(fault_sp - 4U * (AMP_BENCH_PSCAN_WIN_N - i));
+
+        b->cell[AMP_BENCH_PSCAN_WIN + i] = crumb_in_dram(src) ? *src : 0xDEADBE00U;
+    }
+
+    if (!crumb_in_dram((const void *)anchor) || anchor + 119U > hi) {
+        return;
+    }
+
+    const volatile uint8_t *a = (const volatile uint8_t *)anchor;
+    uint32_t p0 = crumb_rd4(a + 40U);
+    uint32_t p1 = crumb_rd4(a + 52U);
+
+    /* Stride 1, not 4: a copy preserves the chunk's odd byte alignment, so a
+     * word-stride grid would sit between every mirror and its probe.
+     */
+    for (uintptr_t d = lo; d + 56U <= hi; d++) {
+        const volatile uint8_t *w = (const volatile uint8_t *)d;
+        uintptr_t dst0, src0, len;
+        unsigned int r = runs;
+
+        if (d == anchor) {
+            continue; /* the copy the request actually is: every byte self-matches */
+        }
+
+        if (crumb_rd4(w + 40U) != p0 || crumb_rd4(w + 52U) != p1) {
+            continue;
+        }
+
+        dst0 = d + 40U;
+        src0 = anchor + 40U;
+        len = 16U;
+
+        while (dst0 >= lo + 4U && src0 >= lo + 4U &&
+               crumb_rd4((const volatile uint8_t *)(dst0 - 4U)) ==
+                   crumb_rd4((const volatile uint8_t *)(src0 - 4U))) {
+            dst0 -= 4U;
+            src0 -= 4U;
+            len += 4U;
+        }
+
+        while (dst0 + len + 4U <= hi && src0 + len + 4U <= hi &&
+               crumb_rd4((const volatile uint8_t *)(dst0 + len)) ==
+                   crumb_rd4((const volatile uint8_t *)(src0 + len))) {
+            len += 4U;
+        }
+
+        if (r >= AMP_BENCH_PSCAN_MAX) {
+            if (len <= b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * (r - 1U) + 2U]) {
+                continue; /* shorter than every run kept */
+            }
+            r--; /* replace the shortest */
+        }
+
+        while (r > 0U && len > b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * (r - 1U) + 2U]) {
+            b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * r] = b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * (r - 1U)];
+            b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * r + 1U] =
+                b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * (r - 1U) + 1U];
+            b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * r + 2U] =
+                b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * (r - 1U) + 2U];
+            r--;
+        }
+
+        b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * r] = (uint32_t)dst0;
+        b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * r + 1U] = (uint32_t)src0;
+        b->cell[AMP_BENCH_PSCAN_RUN0 + 3U * r + 2U] = (uint32_t)len;
+
+        if (runs < AMP_BENCH_PSCAN_MAX) {
+            runs++;
+        }
+    }
+
+    b->cell[AMP_BENCH_PSCAN_RUNS] = runs;
+    b->cell[AMP_BENCH_PSCAN_BUF] = zmk_rpc_diag.buf;
+    b->cell[AMP_BENCH_PSCAN_CNT] = zmk_rpc_diag.count;
+    b->cell[AMP_BENCH_PSCAN_MAGIC] = AMP_PSCAN_LATCH;
+}
+
+/* What the dying core could still see about itself: data reads only, because the
+ * thread object names itself offline (`_k_thread_<name>`) and a string in
+ * flash-mapped rodata must not be dereferenced here.
  */
 static IRAM_ATTR void crumb_fatal_snapshot(const _xtensa_irq_bsa_t *bsa, uint32_t zsr_cpu) {
     volatile struct amp_fatal *f = (volatile struct amp_fatal *)AMP_FATAL_BASE;
@@ -201,6 +311,19 @@ static IRAM_ATTR void crumb_fatal_snapshot(const _xtensa_irq_bsa_t *bsa, uint32_
     f->seq = 1U;
     f->live_sp = sp;
     f->fault_sp = (uint32_t)((uintptr_t)bsa + sizeof(*bsa));
+    for (unsigned int i = 0; i < ARRAY_SIZE(f->frame); i++) {
+        const volatile uint32_t *src = (const volatile uint32_t *)(uintptr_t)f->fault_sp;
+
+        f->frame[i] = crumb_in_dram(src + i) ? src[i] : 0xDEADBE00U + i;
+    }
+    /* The frame slot ends at fault_sp+0x38. Beyond it, the bench cells carry the
+     * payload-mirror scan instead of a raw window: where the crash copy of the
+     * upload stream lives, and what it mirrors, beats dumping words around a SP
+     * that is in a known place anyway.
+     */
+    volatile struct amp_bench *b = (volatile struct amp_bench *)(uintptr_t)AMP_BENCH_BASE;
+
+    crumb_payload_scan(b, (uintptr_t)zmk_rpc_diag.data, f->fault_sp);
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_CLIENT)
     f->in_op = zmk_amp_in_flash_op;
 #else

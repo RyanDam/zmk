@@ -1007,10 +1007,18 @@ static int ui_core_check(void) {
     report(AMP_SPARE_PROGRESS, AMP_PROGRESS_MAGIC);
 
     /* shm survives reset: clear max-style cells so the last run's worst case
-     * does not carry into this one */
+     * does not carry into this one — unless a fault record is pending, because
+     * then these cells are the dying core's post-mortem evidence and the host
+     * has not drained it yet.
+     */
     if (IS_ENABLED(CONFIG_ZMK_TAB1A_CRUMB)) {
-        for (unsigned int i = 0; i < ARRAY_SIZE(bench_cells->cell); i++) {
-            bench_cells->cell[i] = 0U;
+        const volatile struct amp_fatal *pending =
+            (const volatile struct amp_fatal *)(uintptr_t)AMP_FATAL_BASE;
+
+        if (pending->magic != AMP_FATAL_MAGIC) {
+            for (unsigned int i = 0; i < ARRAY_SIZE(bench_cells->cell); i++) {
+                bench_cells->cell[i] = 0U;
+            }
         }
         /* 0 is a valid pattern request (red): must not self-arm from stale shm */
         bench_cells->cell[AMP_BENCH_PAT] = 0xFFFFFFFFU;

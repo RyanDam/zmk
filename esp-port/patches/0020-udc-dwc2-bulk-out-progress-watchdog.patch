@@ -1,0 +1,213 @@
+From: Coban Stationery firmware workspace
+Subject: [PATCH] udc_dwc2: resync a bulk OUT endpoint whose transfer stopped
+        advancing (toggle-desync stall)
+
+Carried patch — ours (c10, see backlogs/c10-dwc2-usb-out-toggle-wedge.md in
+the workspace repo; evidence logs ev33..ev53).
+Delete when: upstream services silent NAK stalls of bulk OUT endpoints.
+
+Why: sustained full-rate CDC OUT traffic occasionally desyncs the OUT data
+toggle (measured on cobantab1a ESP32-S3: plain uploads stall after ~100-270
+KiB at full rate, app-shaped traffic can die at the first chunk). The core
+NAKs the host's retried packet and keeps NAKing forever — with a descriptor
+still armed (DOEPTSIZ 64 B x 1, DOEPCTL EPENA|NAKSTS|DPID=1) and DAINT=0.
+It latches no DOEPINT error bit for the mismatch (stall snapshots show raw
+DOEPINT=0x2000, NAKINTRPT only), so this variant is invisible to interrupts:
+a first attempt that masked OUTPKTERR/OUTTKNEPDIS and resynced from the
+handler was measured harmful — the bits latch during healthy disable
+windows, one false toggle flip wedged healthy streams, and the real stall
+still produced no event (reverted, see the backlog item's negative-result
+section). Host close/reopen heals it because ep re-activation re-applies
+SETD0PID on both sides.
+
+Fix shape: a pure addition, no change to any upstream interrupt flow. A
+k_timer scans bulk OUT endpoints every 20 ms; an endpoint with a buffer
+attached whose (buffer, DOEPTSIZ) snapshot does not advance while DOEPCTL
+shows NAK status is stalled by definition, so it is disabled, written
+SETD0PID/SETD1PID (alternating per consecutive resync, progress resets the
+state) across the forced EPENA transition, and re-armed with the same
+buffer. The watchdog keeps firing on power-of-two tick counts until bytes
+move again, so a wrong toggle guess self-corrects within ~80 ms — the
+property whose absence sank the event-driven attempt. To the host this is
+a ~40-120 ms NAK pause, i.e. ordinary bus turnaround.
+
+diff --git a/drivers/usb/udc/udc_dwc2.c b/drivers/usb/udc/udc_dwc2.c
+index 4ed3b2c5da..75d9fd2596 100644
+--- a/drivers/usb/udc/udc_dwc2.c
++++ b/drivers/usb/udc/udc_dwc2.c
+@@ -666,6 +666,111 @@ static void dwc2_handle_xfer_next(const struct device *dev,
+ 	udc_ep_set_busy(cfg, true);
+ }
+ 
++/* c10: a bulk OUT transfer whose descriptor stops advancing while the core
++ * sits in NAK status is a data-toggle desync: the core silently NAKs every
++ * host retry (DOEPINT latches no error bit for the mismatch on this core),
++ * so no interrupt can surface it and the endpoint NAKs forever. Re-sync by
++ * disabling the endpoint, writing an alternating SETD0PID/SETD1PID command
++ * across the forced EPENA transition, and re-arming the still-attached
++ * buffer — the same state transition a host close/reopen performs.
++ */
++static void dwc2_oep_resync(const struct device *dev,
++			    struct udc_ep_config *const cfg, uint8_t n)
++{
++	struct udc_dwc2_data *const priv = udc_get_private(dev);
++	struct usb_dwc2_reg *const base = dwc2_get_base(dev);
++	mem_addr_t doepctl_reg = (mem_addr_t)&base->out_ep[n].doepctl;
++	struct net_buf *buf;
++	uint32_t pidcmd;
++
++	buf = udc_buf_peek(cfg);
++	if (buf == NULL) {
++		return;
++	}
++
++	priv->oep_dpid_flip ^= BIT(n);
++	pidcmd = (priv->oep_dpid_flip & BIT(n)) ? USB_DWC2_DEPCTL_SETD1PID
++						: USB_DWC2_DEPCTL_SETD0PID;
++
++	LOG_INF("OUT ep 0x%02x stalled: toggle resync doepctl 0x%08x",
++		n, sys_read32(doepctl_reg));
++
++	/* EPDIS on a NAKing endpoint completes within microframes; the spin
++	 * is bounded so a wedged core cannot lock the system clock ISR.
++	 */
++	if (sys_read32(doepctl_reg) & USB_DWC2_DEPCTL_EPENA) {
++		sys_set_bits(doepctl_reg,
++			     USB_DWC2_DEPCTL_SNAK | USB_DWC2_DEPCTL_EPDIS);
++		for (uint32_t i = 0U; i < 1000U; i++) {
++			if (!(sys_read32(doepctl_reg) & USB_DWC2_DEPCTL_EPENA)) {
++				break;
++			}
++		}
++	}
++
++	sys_set_bits(doepctl_reg, pidcmd);
++	dwc2_prep_rx(dev, buf, cfg);
++}
++
++static void dwc2_oep_wd_cb(struct k_timer *timer)
++{
++	const struct device *dev = k_timer_user_data_get(timer);
++	struct usb_dwc2_reg *const base = dwc2_get_base(dev);
++	struct udc_dwc2_data *const priv = udc_get_private(dev);
++
++	if (priv->hibernated) {
++		return;
++	}
++
++	for (uint8_t n = 1U; n < priv->numdeveps; n++) {
++		struct udc_ep_config *cfg = udc_get_ep_cfg(dev, n | USB_EP_DIR_OUT);
++		struct net_buf *buf;
++		uint32_t doepctl;
++		uint32_t doeptsiz;
++
++		if (cfg == NULL || !cfg->stat.enabled || dwc2_ep_is_periodic(cfg)) {
++			continue;
++		}
++
++		if (priv->ep_out_disable & BIT(n)) {
++			continue; /* a driver-requested disable/stall is in flight */
++		}
++
++		buf = udc_buf_peek(cfg);
++		doeptsiz = sys_read32((mem_addr_t)&base->out_ep[n].doeptsiz);
++		if (buf == NULL || buf != priv->oep_wd_buf[n] ||
++		    doeptsiz != priv->oep_wd_siz[n]) {
++			priv->oep_wd_buf[n] = buf;
++			priv->oep_wd_siz[n] = doeptsiz;
++			priv->oep_wd_idle[n] = 0U;
++			continue; /* advancing, or (re-)armed */
++		}
++
++		doepctl = sys_read32((mem_addr_t)&base->out_ep[n].doepctl);
++		if ((doepctl & (USB_DWC2_DEPCTL_NAKSTS | USB_DWC2_DEPCTL_STALL)) !=
++		    USB_DWC2_DEPCTL_NAKSTS) {
++			priv->oep_wd_idle[n] = 0U;
++			continue; /* halted or not NAKing */
++		}
++
++		if (priv->oep_wd_idle[n] < 128U) {
++			priv->oep_wd_idle[n]++;
++		}
++
++		/* Resync on the second idle tick (40 ms) and then on power-of-two
++		 * tick counts: a wrong toggle guess stalls again immediately and
++		 * is flipped again shortly, while a merely idle line with a stale
++		 * NAK status is churned at most twice per two seconds.
++		 */
++		if (priv->oep_wd_idle[n] >= 2U &&
++		    (priv->oep_wd_idle[n] & (priv->oep_wd_idle[n] - 1U)) == 0U) {
++			dwc2_oep_resync(dev, cfg, n);
++			priv->oep_wd_siz[n] =
++				sys_read32((mem_addr_t)&base->out_ep[n].doeptsiz);
++		}
++	}
++}
++
+ static int dwc2_handle_evt_setup(const struct device *dev)
+ {
+ 	struct udc_dwc2_data *const priv = udc_get_private(dev);
+@@ -1898,6 +2003,7 @@ static int udc_dwc2_enable(const struct device *dev)
+ {
+ 	const struct udc_dwc2_config *const config = dev->config;
+ 	struct usb_dwc2_reg *const base = dwc2_get_base(dev);
++	struct udc_dwc2_data *const priv = udc_get_private(dev);
+ 	int err;
+ 
+ 	err = dwc2_quirk_pre_enable(dev);
+@@ -1931,6 +2037,10 @@ static int udc_dwc2_enable(const struct device *dev)
+ 		return err;
+ 	}
+ 
++	k_timer_init(&priv->oep_wd, dwc2_oep_wd_cb, NULL);
++	k_timer_user_data_set(&priv->oep_wd, (void *)dev);
++	k_timer_start(&priv->oep_wd, K_MSEC(20), K_MSEC(20));
++
+ 	return 0;
+ }
+ 
+@@ -1994,6 +2104,8 @@ static int udc_dwc2_disable(const struct device *dev)
+ 	struct udc_dwc2_data *const priv = udc_get_private(dev);
+ 	struct udc_data *data = dev->data;
+ 
++	k_timer_stop(&priv->oep_wd);
++
+ 	/* Avoid context switch immediately after posting event */
+ 	k_sched_lock();
+ 
+@@ -2211,6 +2323,13 @@ static void dwc2_on_bus_reset(const struct device *dev)
+ 		doepmsk |= USB_DWC2_DOEPINT_STSPHSERCVD;
+ 	}
+ 
++	for (uint8_t i = 0U; i < 16U; i++) {
++		priv->oep_wd_buf[i] = NULL;
++		priv->oep_wd_siz[i] = 0;
++		priv->oep_wd_idle[i] = 0U;
++	}
++	priv->oep_dpid_flip = 0;
++
+ 	sys_write32(doepmsk, (mem_addr_t)&base->doepmsk);
+ 
+ 	diepmsk = USB_DWC2_DIEPINT_INEPNAKEFF | USB_DWC2_DIEPINT_EPDISBLD |
+diff --git a/drivers/usb/udc/udc_dwc2.h b/drivers/usb/udc/udc_dwc2.h
+index 89767e4e35..575e4f4407 100644
+--- a/drivers/usb/udc/udc_dwc2.h
++++ b/drivers/usb/udc/udc_dwc2.h
+@@ -105,6 +105,17 @@ struct udc_dwc2_data {
+ 	uint16_t ep_out_stall;
+ 	uint16_t pending_tx_flush;
+ 	uint16_t sof_num;
++	/* Bulk OUT progress watchdog: armed OUT transfers whose descriptor
++	 * stops advancing while the core NAKs are data-toggle desync stalls
++	 * (the core NAKs host retries silently, no interrupt fires). Fields
++	 * hold the previous tick's (buffer, DOEPTSIZ) snapshot per endpoint,
++	 * consecutive idle ticks, and the alternating PID command state.
++	 */
++	struct k_timer oep_wd;
++	const void *oep_wd_buf[16];
++	uint32_t oep_wd_siz[16];
++	uint8_t oep_wd_idle[16];
++	uint16_t oep_dpid_flip;
+ 	/* Configuration flags */
+ 	unsigned int dynfifosizing : 1;
+ 	unsigned int bufferdma : 1;

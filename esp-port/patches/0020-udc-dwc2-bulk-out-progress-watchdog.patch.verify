@@ -1,0 +1,8 @@
+# Post-image probe for 0020-udc-dwc2-bulk-out-progress-watchdog.patch
+#
+# Each non-comment line here is a string that MUST exist in a file the patch
+# touches once the fix is in (see apply-zephyr-patches.sh).
+dwc2_oep_resync
+dwc2_oep_wd_cb
+oep_wd_idle
+oep_dpid_flip

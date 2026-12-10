@@ -155,17 +155,16 @@ config ZMK_UI_SERVER_FAULT_RELAY
 	depends on ZMK_UI_REMOTE_SERVER
 	default y
 
+endif # ZMK_UI_REMOTE
+
 config ZMK_TAB1A_CRUMB
-	bool "Bench instrument: crash breadcrumb for the UI core"
-	depends on ZMK_UI_REMOTE
+	bool "Bench instrument: crash breadcrumb for the faulting core"
+	depends on ZMK_UI_REMOTE || ZMK_ASSET_STORE_BENCH
 	select XTENSA_FATAL_BREADCRUMB
 	default n
 	help
 	  Overrides the arch's weak triple-fault breadcrumb so a core that dies in
 	  the double-exception vector — before any C handler, so with no register
 	  frame and no dump — records EXCCAUSE/EPC1/DEPC and the faulting address
-	  into shm0, and adds a `crash` shell command on the host core to print
-	  them. Needed because the UI image's own console can be unwired hardware.
-	  Bench only — never ship it.
-
-endif # ZMK_UI_REMOTE
+	  into shm0, and adds a `crash` shell command to print them. Needed because
+	  the UI image's own console can be unwired hardware. Bench only.

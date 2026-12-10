@@ -120,7 +120,9 @@ int zmk_assets_flash_write(uint32_t off, const void *buf, uint32_t len) {
         len > assets_size - off) {
         return -EINVAL; /* 4-byte aligned, in-partition only */
     }
-#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+#if IS_ENABLED(CONFIG_ZMK_ASSET_BENCH_NOFLASH)
+    return 0; /* bench A/B: no MSPI op, so no cache-suspend window */
+#elif IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
     return -EROFS; /* the host core is the only MSPI writer */
 #else
     return flash_write(flash_dev, assets_base + off, buf, len);
@@ -132,7 +134,9 @@ int zmk_assets_flash_erase(uint32_t off, uint32_t len) {
         len > assets_size - off) {
         return -EINVAL; /* sector-aligned, in-partition only */
     }
-#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
+#if IS_ENABLED(CONFIG_ZMK_ASSET_BENCH_NOFLASH)
+    return 0; /* bench A/B: no MSPI op, so no cache-suspend window */
+#elif IS_ENABLED(CONFIG_ZMK_ASSETS_XIP)
     return -EROFS;
 #else
     return flash_erase(flash_dev, assets_base + off, len);
@@ -304,8 +308,7 @@ static int probe_locked(void) {
         if (crc_calc != crc_tail) {
             /* Torn commit: the manifest CRC is the last thing written, so fall
              * back to built-ins and trust no byte of this generation. */
-            LOG_ERR("manifest CRC mismatch (live gen %u) - built-in/static fallback",
-                    header.flags);
+            LOG_ERR("manifest CRC mismatch (live gen %u) - built-in/static fallback", header.flags);
             return -EBADMSG;
         }
         live_gen = header.flags;
@@ -572,8 +575,8 @@ int zmk_assets_commit_entries(const struct zmk_asset_info *entries, int n) {
     }
 
     crc = crc32_ieee_update(0, (const uint8_t *)&commit_buf.header, sizeof(commit_buf.header));
-    crc = crc32_ieee_update(crc, (const uint8_t *)commit_buf.entries,
-                            n * sizeof(struct file_entry));
+    crc =
+        crc32_ieee_update(crc, (const uint8_t *)commit_buf.entries, n * sizeof(struct file_entry));
     /* The manifest is transmitted compactly (header + n entries + crc), so the
      * crc lands at HEADER_SIZE + n*ENTRY_SIZE — the first bytes of entries[n],
      * not the struct's trailing crc_tail slot (which sits after all ENTRY_MAX

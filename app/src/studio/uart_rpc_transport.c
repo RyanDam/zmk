@@ -22,13 +22,39 @@ LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 
 static const struct device *const uart_dev = DEVICE_DT_GET(UART_DEVICE_NODE);
 
+/* TX-path witnesses for the bench stall sentinel: every way this transport can
+ * leave bytes in the ring, counted separately. Read via zmk_rpc_tx_cnt[]. */
+enum zmk_rpc_tx_counter {
+    ZMK_RPC_TX_NOTIFY,   /* producer kicks (msg_done or half-full) */
+    ZMK_RPC_TX_CB,       /* serial_cb entered the TX branch */
+    ZMK_RPC_TX_NO_READY, /* exit: driver reported no TX room */
+    ZMK_RPC_TX_NO_AVAIL, /* exit: ring read failed */
+    ZMK_RPC_TX_REFUSED,  /* exit: fifo_fill accepted nothing */
+};
+
+volatile uint32_t zmk_rpc_tx_cnt[8];
+
+#if IS_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN)
+/* The drain must not depend on the driver's next TX-ready edge: an enable
+ * landing while the IRQ-callback work still runs is dropped (k_work will not
+ * requeue a running work), and with the ring drained to zero just before that,
+ * no edge — and no response — ever follows. A late re-entry from this
+ * transport's own work closes the window: a lost edge costs one 25 ms delay,
+ * never a wedge. */
+static void tx_pump(void);
+static void tx_recover(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(tx_recover_work, tx_recover);
+#endif
+
 static void tx_notify(struct ring_buf *tx_ring_buf, size_t written, bool msg_done,
                       void *user_data) {
     if (msg_done || (ring_buf_size_get(tx_ring_buf) > (ring_buf_capacity_get(tx_ring_buf) / 2))) {
 #if IS_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN)
         LOG_DBG("UART RPC transport: tx_notify -> uart_irq_tx_enable (msg_done=%d, tx_buf=%u)",
                 msg_done, ring_buf_size_get(tx_ring_buf));
+        zmk_rpc_tx_cnt[ZMK_RPC_TX_NOTIFY]++;
         uart_irq_tx_enable(uart_dev);
+        k_work_reschedule(&tx_recover_work, K_MSEC(25));
 #else
         struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
         uint8_t *buf;
@@ -131,48 +157,75 @@ static void serial_cb(const struct device *dev, void *user_data) {
     }
 
     if (uart_irq_tx_ready(uart_dev)) {
-        struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
-        uint32_t total_sent = 0;
-        bool stalled = false;
+        zmk_rpc_tx_cnt[ZMK_RPC_TX_CB]++;
+        tx_pump();
+    }
+}
 
-        while (ring_buf_size_get(tx_buf) > 0) {
-            /* A refused fill is transport back-pressure, not an error. This callback is a work
-             * item on the cooperative system workqueue, and cdc_acm_tx_fifo_work — the only thing
-             * that enqueues further CDC-ACM transfers — is queued behind it, so looping here
-             * wedges every preemptible thread instead of waiting for room. Exit and let the
-             * driver's next TX-ready edge (an in-flight transfer completing, or the next
-             * tx_notify) re-enter us with whatever is still queued. */
-            if (!uart_irq_tx_ready(uart_dev)) {
-                stalled = true;
-                break;
-            }
+/* Runs on the system workqueue — the context the driver's IRQ callback uses,
+ * and the one cdc_acm's fifo_fill accepts. */
+static void tx_pump(void) {
+    struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
+    uint32_t total_sent = 0;
+    bool stalled = false;
 
-            uint8_t *buf;
-            uint32_t avail = ring_buf_get_ptr(tx_buf, &buf, 0);
-            if (avail == 0) {
-                stalled = true;
-                break;
-            }
-
-            int sent = uart_fifo_fill(uart_dev, buf, avail);
-            if (sent <= 0) {
-                stalled = true;
-                break;
-            }
-
-            ring_buf_consume(tx_buf, sent);
-            total_sent += sent;
+    while (ring_buf_size_get(tx_buf) > 0) {
+        /* A refused fill is transport back-pressure, not an error. Looping
+         * here would wedge the cooperative work queue behind the CDC-ACM TX
+         * work, so exit and re-enter from the driver's next TX-ready edge or
+         * from the recovery work below. */
+        if (!uart_irq_tx_ready(uart_dev)) {
+            zmk_rpc_tx_cnt[ZMK_RPC_TX_NO_READY]++;
+            stalled = true;
+            break;
         }
 
-        if (stalled) {
-            /* Idempotent, and for CDC-ACM it only re-triggers this callback once the class FIFO
-             * has room again, so re-arming a stalled queue cannot re-enter in a loop. */
-            uart_irq_tx_enable(uart_dev);
-            LOG_DBG("UART RPC transport: TX %u byte(s) then stalled, %u byte(s) queued", total_sent,
-                    ring_buf_size_get(tx_buf));
-        } else {
-            LOG_DBG("UART RPC transport: TX %u byte(s) on %s", total_sent, uart_dev->name);
+        uint8_t *buf;
+        uint32_t avail = ring_buf_get_ptr(tx_buf, &buf, 0);
+        if (avail == 0) {
+            zmk_rpc_tx_cnt[ZMK_RPC_TX_NO_AVAIL]++;
+            stalled = true;
+            break;
         }
+
+        int sent = uart_fifo_fill(uart_dev, buf, avail);
+        if (sent <= 0) {
+            zmk_rpc_tx_cnt[ZMK_RPC_TX_REFUSED]++;
+            stalled = true;
+            break;
+        }
+
+        ring_buf_consume(tx_buf, sent);
+        total_sent += sent;
+    }
+
+    if (stalled) {
+        /* Idempotent, and for CDC-ACM it only re-triggers the IRQ callback
+         * once the class FIFO has room again. The rescheduled work is the
+         * belt-and-braces re-entry in case that edge is also lost. */
+        uart_irq_tx_enable(uart_dev);
+        k_work_reschedule(&tx_recover_work, K_MSEC(100));
+        LOG_DBG("UART RPC transport: TX %u byte(s) then stalled, %u byte(s) queued", total_sent,
+                ring_buf_size_get(tx_buf));
+    } else {
+        LOG_DBG("UART RPC transport: TX %u byte(s) on %s", total_sent, uart_dev->name);
+    }
+}
+
+static void tx_recover(struct k_work *work) {
+    struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
+
+    ARG_UNUSED(work);
+
+    if (ring_buf_size_get(tx_buf) == 0) {
+        return;
+    }
+
+    uart_irq_tx_enable(uart_dev);
+    tx_pump();
+
+    if (ring_buf_size_get(tx_buf) > 0) {
+        k_work_reschedule(&tx_recover_work, K_MSEC(100));
     }
 }
 

@@ -167,7 +167,9 @@ target_sources(app PRIVATE src/main.c)
 
 add_subdirectory(src/display/)
 add_subdirectory(src/tab1a/)
-add_subdirectory_ifdef(CONFIG_ZMK_UI_REMOTE src/ui_link)
+if(CONFIG_ZMK_UI_REMOTE OR CONFIG_ZMK_TAB1A_CRUMB)
+  add_subdirectory(src/ui_link)
+endif()
 add_subdirectory_ifdef(CONFIG_SETTINGS src/settings/)
 
 if (CONFIG_ZMK_STUDIO_RPC OR CONFIG_ZMK_UI_REMOTE_RPC_SERVER)

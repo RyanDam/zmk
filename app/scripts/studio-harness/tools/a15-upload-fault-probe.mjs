@@ -70,7 +70,7 @@ async function deviceSaid(label) {
     const st = await call("assets", "uploadStatus", true, 20000);
     const s = st?.assets?.uploadStatus;
     console.log(
-      `      ${label}: uploadStatus active=${s?.active} accepted=${s?.acceptedBytes} ` +
+      `      ${label}: uploadStatus active=${s?.active} accepted=${s?.accepted} ` +
         `name=${JSON.stringify(s?.name)} gc=${s?.gcRunning}`
     );
   } catch (e) {

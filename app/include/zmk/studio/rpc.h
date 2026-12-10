@@ -227,6 +227,25 @@ struct ring_buf *zmk_rpc_get_tx_buf(void);
 struct ring_buf *zmk_rpc_get_rx_buf(void);
 void zmk_rpc_rx_notify(void);
 
+#ifdef CONFIG_ZMK_ASSET_STORE_BENCH
+/* Where the decoder's buffers actually are, stamped as the decode runs: a bench
+ * readout pairs these with a fault's interrupted SP (asset_store_bench.c).
+ */
+struct zmk_rpc_diag_s {
+    volatile uint32_t req;     /* the zmk_studio_Request being decoded (stack) */
+    volatile uint32_t data;    /* its upload_data.data bytes array */
+    volatile uint32_t buf;     /* last rpc_read_cb destination */
+    volatile uint32_t count;   /* ... and count */
+    volatile uint32_t written; /* ... and bytes written by that call */
+    /* last zmk_asset_upload_data() call on the RPC thread */
+    volatile uint32_t upl_data;
+    volatile uint32_t upl_len;
+    volatile uint32_t upl_seq;
+};
+
+extern volatile struct zmk_rpc_diag_s zmk_rpc_diag;
+#endif
+
 #define ZMK_RPC_TRANSPORT(_name, _transport, _rx_start, _rx_stop, _tx_user_data, _tx_notify)       \
     STRUCT_SECTION_ITERABLE(zmk_rpc_transport, _name) = {                                          \
         .transport = _transport,                                                                   \

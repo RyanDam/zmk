@@ -24,6 +24,8 @@ LOG_MODULE_REGISTER(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 #include <zmk/studio/core.h>
 #include <zmk/studio/rpc.h>
 
+#include "../ui_link/crumb_shm.h"
+
 #if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
 #include "../ui_link/rpc_tunnel.h"
 #endif
@@ -81,46 +83,137 @@ static K_SEM_DEFINE(rpc_rx_sem, 0, 1);
 
 static enum studio_framing_state rpc_framing_state;
 
+/* Longest tolerable mid-frame silence from the host (frames arrive in one
+ * burst; this only ever expires on a lost or corrupted tail). */
+#define RPC_RX_BYTE_TIMEOUT_MS 15000
+
 static K_MUTEX_DEFINE(rpc_transport_mutex);
 static struct zmk_rpc_transport *selected_transport;
 
 struct ring_buf *zmk_rpc_get_rx_buf(void) { return &rpc_rx_buf; }
 
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+/* Where the last decoded chunk's bytes actually went: the a15 crash hunt prints
+ * these from the crumb readout, so a faulting store's address can be compared
+ * against the real request struct and the last read-callback window.
+ */
+volatile struct zmk_rpc_diag_s zmk_rpc_diag;
+#endif
+
 void zmk_rpc_rx_notify(void) { k_sem_give(&rpc_rx_sem); }
 
-static bool rpc_read_cb(pb_istream_t *stream, uint8_t *buf, size_t count) {
-    uint32_t write_offset = 0;
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+/* The shm read-callback counters are post-mortem evidence while a fault record
+ * is pending: this (post-reboot) boot's RPC traffic must not add to the dead
+ * boot's totals before the host drains them.
+ */
+static bool rpc_diag_counters_live(void) {
+    return ((const volatile struct amp_fatal *)(uintptr_t)AMP_FATAL_BASE)->magic != AMP_FATAL_MAGIC;
+}
+#endif
 
-    do {
-        uint8_t *buffer;
-        /* get_ptr hands back the whole contiguous run, so cap it at what the
-         * caller still needs: write_offset indexes their buffer. */
-        uint32_t len = MIN(ring_buf_get_ptr(&rpc_rx_buf, &buffer, 0), count - write_offset);
+/* A frame larger than the RX ring could not be represented in the Request
+ * struct anyway, so the ring's size is the cap past which dropping is the
+ * same outcome decoding would reach.
+ */
+#define RPC_FRAME_BUF_SIZE CONFIG_ZMK_STUDIO_RPC_RX_BUF_SIZE
+static uint8_t rpc_frame_buf[RPC_FRAME_BUF_SIZE];
 
-        if (len > 0) {
-            for (uint32_t i = 0; i < len; i++) {
-                if (studio_framing_process_byte(&rpc_framing_state, buffer[i])) {
-                    buf[write_offset++] = buffer[i];
-                }
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+/* The shm counters now count frames fed to the decoder, not ring reads: the
+ * totals survive in shm while a fault record is still pending.
+ */
+static void rpc_diag_frame(size_t len) {
+    zmk_rpc_diag.buf = (uint32_t)(uintptr_t)rpc_frame_buf;
+    zmk_rpc_diag.count = (uint32_t)len;
+    zmk_rpc_diag.written = (uint32_t)len;
+
+    if (!rpc_diag_counters_live()) {
+        return;
+    }
+
+    volatile struct amp_bench *bench = (volatile struct amp_bench *)(uintptr_t)AMP_BENCH_BASE;
+    uint32_t slot = bench->cell[AMP_BENCH_RCB_ENTRY] & 3U;
+
+    bench->cell[AMP_BENCH_RCB_HBUF + slot] = (uint32_t)(uintptr_t)rpc_frame_buf;
+    bench->cell[AMP_BENCH_RCB_HCNT + slot] = (uint32_t)len;
+    bench->cell[AMP_BENCH_RCB_CB] = 0U; /* memory-fed decode: no stream callback */
+    bench->cell[AMP_BENCH_RCB_ST] = 0U;
+    bench->cell[AMP_BENCH_RCB_ENTRY] += 1U;
+    bench->cell[AMP_BENCH_RCB_CALLS] += 1U;
+    bench->cell[AMP_BENCH_RCB_TOTAL] += len;
+
+    if ((uint32_t)len > bench->cell[AMP_BENCH_RCB_MAXCNT]) {
+        bench->cell[AMP_BENCH_RCB_MAXCNT] = (uint32_t)len;
+    }
+
+    bench->cell[AMP_BENCH_RCB_MAGIC] = AMP_RCB_LATCH;
+}
+#else
+#define rpc_diag_frame(len)                                                                        \
+    do {                                                                                           \
+        (void)(len);                                                                               \
+    } while (0)
+#endif
+
+/* Collect one whole SOF..EOF frame and hand back its length, or 0 to drop
+ * and resync. Decoding only ever runs on fully arrived bytes from memory:
+ * a decoder fed live from the ring suspends deep in its call tree (with
+ * spilled register windows and half-evaluated callback arguments) on every
+ * transport wait, and resumes into whatever refilled those slots. All the
+ * waiting lives here, between bytes, where a yield is harmless.
+ */
+static size_t rpc_frame_collect(void) {
+    size_t len = 0;
+
+    rpc_framing_state = FRAMING_STATE_IDLE;
+
+    for (;;) {
+        uint8_t *ring_data;
+        uint32_t have = ring_buf_get_ptr(&rpc_rx_buf, &ring_data, 0);
+
+        if (have == 0) {
+            /* First byte of a frame may take forever (idle link); bytes of an
+             * open frame are bounded, so a lost tail cannot pin the pump. */
+            k_timeout_t wait = (len > 0) ? K_MSEC(RPC_RX_BYTE_TIMEOUT_MS) : K_FOREVER;
+
+            if (k_sem_take(&rpc_rx_sem, wait) != 0) {
+                LOG_WRN("RPC frame stalled after %zu B, dropping", len);
+                return 0;
             }
-        } else {
-            k_sem_take(&rpc_rx_sem, K_FOREVER);
+
+            continue;
         }
 
-        ring_buf_consume(&rpc_rx_buf, len);
-    } while (write_offset < count && rpc_framing_state != FRAMING_STATE_EOF);
+        for (uint32_t i = 0; i < have; i++) {
+            bool data_byte = studio_framing_process_byte(&rpc_framing_state, ring_data[i]);
+            bool frame_done = rpc_framing_state == FRAMING_STATE_EOF;
 
-    if (rpc_framing_state == FRAMING_STATE_EOF) {
-        stream->bytes_left = 0;
-        return false;
-    } else {
-        return true;
+            if (rpc_framing_state == FRAMING_STATE_ERR) {
+                LOG_WRN("RPC framing error after %zu B, resyncing", len);
+                ring_buf_consume(&rpc_rx_buf, i + 1);
+                return 0;
+            }
+
+            if (data_byte) {
+                if (len >= RPC_FRAME_BUF_SIZE) {
+                    LOG_WRN("RPC frame exceeds %d B, dropping", RPC_FRAME_BUF_SIZE);
+                    ring_buf_consume(&rpc_rx_buf, i + 1);
+                    return 0;
+                }
+
+                rpc_frame_buf[len++] = ring_data[i];
+            }
+
+            if (frame_done) {
+                ring_buf_consume(&rpc_rx_buf, i + 1);
+                rpc_diag_frame(len);
+                return len;
+            }
+        }
+
+        ring_buf_consume(&rpc_rx_buf, have);
     }
-}
-
-static pb_istream_t pb_istream_for_rx_ring_buf() {
-    pb_istream_t stream = {&rpc_read_cb, NULL, SIZE_MAX};
-    return stream;
 }
 
 RING_BUF_DECLARE(rpc_tx_buf, CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE);
@@ -287,27 +380,50 @@ payload_exit:
     return ret;
 }
 
+/* One decoder instance exists (this thread), but the messages do not belong
+ * on its stack: the Request union carries a 1 KiB upload-chunk buffer and
+ * the Response is returned by value, so a single loop iteration costs about
+ * half the thread's stack — decode state must not live where a deep call
+ * chain runs. The bench diag pointers follow (&req just reports a static
+ * address now).
+ */
+static zmk_studio_Request req_pool;
+static zmk_studio_Response resp_pool;
+
 static void rpc_main(void) {
     for (;;) {
-        pb_istream_t stream = pb_istream_for_rx_ring_buf();
-        zmk_studio_Request req = zmk_studio_Request_init_zero;
+        size_t frame_len = rpc_frame_collect();
+
+        if (frame_len == 0) {
+            continue;
+        }
+
+        pb_istream_t stream = pb_istream_from_buffer(rpc_frame_buf, frame_len);
+        zmk_studio_Request *const req = &req_pool;
+
+        *req = (zmk_studio_Request)zmk_studio_Request_init_zero;
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+        zmk_rpc_diag.req = (uint32_t)(uintptr_t)req;
+        zmk_rpc_diag.data =
+            (uint32_t)(uintptr_t)req->subsystem.assets.request_type.upload_data.data.bytes;
+#endif
 #if IS_ENABLED(CONFIG_THREAD_ANALYZER)
         thread_analyzer_print(0);
 #endif // IS_ENABLED(CONFIG_THREAD_ANALYZER)
-        bool status = pb_decode(&stream, &zmk_studio_Request_msg, &req);
-
-        rpc_framing_state = FRAMING_STATE_IDLE;
+        bool status = pb_decode(&stream, &zmk_studio_Request_msg, req);
 
         if (status) {
-            LOG_INF("RPC request decoded: subsystem=%d", req.which_subsystem);
+            LOG_INF("RPC request decoded: subsystem=%d", req->which_subsystem);
             bool tunneled = false;
 #if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
-            tunneled = zmk_ui_link_rpc_tunnel_handle(&req);
+            tunneled = zmk_ui_link_rpc_tunnel_handle(req);
 #endif
             if (!tunneled) {
-                zmk_studio_Response resp = handle_request(&req);
+                zmk_studio_Response *const resp = &resp_pool;
 
-                int err = zmk_studio_send_response(&resp);
+                *resp = handle_request(req);
+
+                int err = zmk_studio_send_response(resp);
 #if IS_ENABLED(CONFIG_THREAD_ANALYZER)
                 thread_analyzer_print(0);
 #endif // IS_ENABLED(CONFIG_THREAD_ANALYZER)
