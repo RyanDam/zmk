@@ -36,6 +36,11 @@ int zmk_ui_state_client_publish_time(void);
 /* Returns true if the message is a state/relay message. */
 bool zmk_ui_state_client_rx(uint8_t type, const uint8_t *payload, uint16_t len);
 
+/* The active asset mirrored up from the UI core (the anim engine lives there);
+ * "" until the first anim config change or a settings restore. Read by the
+ * assets subsystem so listAssets can report it on a core with no anim engine. */
+const char *zmk_ui_state_client_active_asset(void);
+
 #endif /* CONFIG_ZMK_UI_REMOTE_CLIENT */
 
 #if IS_ENABLED(CONFIG_ZMK_UI_REMOTE_SERVER)

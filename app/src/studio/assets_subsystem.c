@@ -27,6 +27,8 @@ LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 #include "../display/anim.h"
 #endif
 
+#include "../ui_link/state.h"
+
 ZMK_RPC_SUBSYSTEM(assets)
 
 #define ASSETS_RESPONSE(type, ...) ZMK_RPC_RESPONSE(assets, type, __VA_ARGS__)
@@ -73,6 +75,9 @@ zmk_studio_Response assets_list_assets(const zmk_studio_Request *req) {
     (void)zmk_assets_free_bytes(&resp.free_bytes);
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY_ANIM)
     snprintk(resp.active, sizeof(resp.active), "%s", zmk_anim_active_get());
+#elif IS_ENABLED(CONFIG_ZMK_UI_REMOTE_CLIENT)
+    /* No anim engine here: report the active asset the UI core mirrored up. */
+    snprintk(resp.active, sizeof(resp.active), "%s", zmk_ui_state_client_active_asset());
 #endif
 
     return ASSETS_RESPONSE(list_assets, resp);

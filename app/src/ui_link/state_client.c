@@ -481,6 +481,13 @@ static void publish_anim(void) {
     }
 }
 
+/* The anim engine — and with it the active asset — lives on the UI core, so
+ * listAssets on this core can only report the mirror the peer uplinks. Empty
+ * until the first anim config change or a settings restore. */
+const char *zmk_ui_state_client_active_asset(void) {
+    return cached_anim_valid ? cached_anim.active : "";
+}
+
 /* ---------------------------------------------------------------------
  * Asset store: the UI core reads the partition through an aperture this
  * core installs (assets_xip_host.c) and cannot see a commit otherwise, so
