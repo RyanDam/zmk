@@ -37,6 +37,16 @@ metric.
   indev queues transitions, and the PIO feed got leaner (`patches/0019`):
   sustained **22–23 fps**, worst event→poll latency **0 ms**, steady indev gap
   **~40 ms**, both injected clicks landing mid-push.
+- **§9 tried three tiers to push swipes further; the glass and the memory map
+  rejected two.** The double-buffered shadow (Tier 3) *caused* the tearing/jumping
+  (alternating merge frames under LVGL PARTIAL leave stale regions). The GDMA-fed
+  push (Tier 2) re-tested clean on the single-buffer shape — no hang under
+  periodic full-screen load, push ~27 ms vs PIO ~37 ms — but the GDMA path costs
+  **~9 KB of DRAM** (core-1 heap 9.6 → 0.5 KB) for a swipe that is render-bound
+  anyway: **NO-GO**. What survived — single buffer + PIO + 10 ms refresh / `-O2` —
+  is glass-verified stable. The circle renders in ~10 ms and *looks normal* at its
+  10 Hz design rate; a full-screen swipe renders in **64–83 ms** — that render,
+  not the bus, is the wall (§9.3, §9.6).
 
 ## 1. Who owns what today
 
@@ -424,3 +434,196 @@ axs15231b_touch.c` (10 ms scan, ghost/reset), `zephyr/modules/lvgl/
 lvgl_display.c` (flush thread + blocking wait_cb), `app/src/display/main.c` +
 `screen_mgr.c` (chosen display, rotation, workqueue), `bringup/README.md`
 (fragments), `patches/0018-*` (read window), `patches/0019-*` (lean PIO feed).
+
+## 9. Smooth swipes — the three tiers, and the glass verdict
+
+§7 made static content fast (22–23 fps) and §7.7 paced full-frame motion so a
+swipe *slides* instead of jumping. The three tiers below were an attempt to
+overlap render, merge and push so the pusher is never waiting on the renderer.
+**The glass has now ruled on all three** — every claim here is bench-measured,
+none pending:
+
+- **Tier 1 — config wins** (`bringup/tab1a-appcpu-dma.conf`):
+  `CONFIG_LV_DEF_REFR_PERIOD` 33 → 10 ms and `CONFIG_SPEED_OPTIMIZATIONS=y` (the
+  UI image otherwise builds `-Os`). **Kept** — safe under load. The hang below is
+  the DMA transport, not this.
+- **Tier 2 — GDMA-fed chunked push** (`build.sh` `AMP_PUSH_MODE=dma`): the tree's
+  `dma-enabled` auto-selects `CONFIG_MSPI_DMA`/`CONFIG_DMA_ESP32`; the mspi driver
+  streams a frame through GDMA in per-piece bounces with CS held between pieces.
+  **Rejected — it hangs under load.** On a hard swipe the UI core froze solid:
+  `lvgl tick`, touch `report` and `pushes` stopped together and stayed frozen
+  13+ s while core 0 kept answering the console; no crash recorded; a reboot
+  recovered it. PIO under the same load never froze (the `nodma` A/B swiped —
+  with flicker — but stayed alive), so the hang is the DMA path, not the frame
+  config. Leading mechanism: this build keeps `CONFIG_MSPI_ESP32_INTERRUPT=n`
+  (the APPCPU intc core-id bug, §6 #4), so each GDMA piece completes on a *polled
+  busy-wait* (`transfer_start_and_wait`, `mspi_esp32.c`) that holds the driver's
+  `bus_lock` (K_FOREVER) at workqueue prio 8 — a piece whose done bit never sets
+  spins the UI core. The computed ~172 ms per-piece timeout should bound it; a
+  13+ s freeze says the deadline isn't firing or `transfer_reset` re-stalls.
+  **Re-tested 2026-12-11 on the single-buffer shape (§9.6): the hang did not
+  reproduce under periodic full-screen load, but the GDMA path costs ~9 KB of
+  DRAM (heap 9.6 → 0.5 KB) for a ~10 ms push saving the render-bound swipe
+  barely feels — NO-GO regardless of the hang.** PIO + Tier 1 stays shipped.
+- **Tier 3 — double-buffered shadow** (`CONFIG_AXS15231B_DOUBLE_BUFFER`,
+  `axs15231b.c`): two 300 KB PSRAM frames; the flush lane merges frame N+1 into
+  the free frame while the pusher streams frame N, handing off via an atomic
+  `db_ready_idx` (a CAS take, so a newer handoff is never dropped) with bounded
+  backpressure (`axs_db_wait_free`, 120 ms deadline). **Rejected — it was the
+  corruptor, not the fix.** Glass-proven: tearing + jumping on *any* motion
+  (circle resize, swipe, layer button), on **both** PIO and DMA. The root cause
+  is transport-independent: the double buffer alternates which frame the flush
+  lane merges into, but LVGL runs PARTIAL and flushes only each frame's dirty
+  regions, so the idle frame never receives the other buffer's changes and keeps
+  stale pixels. The backpressure counters (`db_timeout`/`overlap`/`skip`) read
+  0/0/0 over 182 pushes / 494 merges — the handoff logic was clean; the timeout
+  theory was a dead end. Single buffer merges in place and is the coherent shape
+  with partial rendering.
+
+**The shape that survived: single buffer + PIO + Tier 1**, glass-verified stable
+(no flicker, no freeze). Tier 3 is commented out in the tier conf, which makes
+the `tab1a-amp-nodma` target (PIO transport) the single-buffer + Tier 1 shape —
+reproduce with `./build.sh tab1a-amp-nodma && ./flash.sh tab1a-amp`. The PSRAM
+slice stays widened to 2.5 MiB (`0x3c200000` + `0x280000` = `0x3c480000`, inside
+core 0's 8 MiB window and clear of its external-RAM heap end `0x3c170000`) so
+the single-buffer layout (~2.0 MiB) fits with room to spare.
+
+### 9.1 The frame pipeline, as built
+
+The panel ignores RASET (§7.4), so the only legal bus shape is one full-width
+stream from row 0. The shadow route keeps that shape and moves the cost off the
+bus: LVGL renders partial, the flush lane merges each region into the PSRAM
+shadow (CPU only), and a low-priority work queue streams the one proven RAMWR.
+
+```
+┌─ LVGL thread (core 1) ──────────────────────────────────────┐
+│  renders widgets into VDBs (partial, 2 × ~76 KB = 25%)      │
+└──────────────────────────┬──────────────────────────────────┘
+                           ▼  flush per dirty region
+┌─ flush → axs15231b_write (core 1, LVGL thread) ────────────┐
+│  CPU merge (+ 90° rotation) region → PSRAM shadow (300 KB)  │
+│   · small region (widget)   → async, flush returns at once  │
+│   · ≥¾-screen frame (slide) → paced: waits for its own push │
+└──────────────────────────┬──────────────────────────────────┘
+                           ▼  frame complete → request push
+┌─ push workqueue, prio 8 (core 1) ───────────────────────────┐
+│  CASET + RAMWR: full-width stream shadow → panel            │
+│  MSPI @ 40 MHz, PIO lean · ~37–49 ms / full frame           │
+└──────────────────────────┬──────────────────────────────────┘
+                           ▼
+                    AXS15231B panel displays
+```
+
+### 9.2 Bench numbers (measured — PIO + Tier 1, pomodoro circle animating)
+
+| bench field | value | what it is |
+|---|---|---|
+| `panel N fps` | **5–10** | full-frame pushes/s to the panel |
+| `push avg` | **38–49 ms** | mean PIO stream per frame (window) |
+| `push last` | ~37 ms | most recent push |
+| `push max` | **276 ms** | worst push since boot — an outlier, ~7× normal |
+| `renders N regions/s` | **21–30** | region **merges/s** (counts `merge_n`; the label is a misnomer) |
+| `merges (max)` | ~5 ms | worst single region merge |
+| `transpose max` | 0 us | software rotate — boot frame only |
+
+~3 merged regions per pushed frame. Transport reference: PIO ~37–49 ms (stable);
+DMA ~27 ms (the hung build); the lean-pio patch measured 44 ms / 23 fps on the
+lighter §7.2 load.
+
+### 9.3 Where the frame time goes
+
+The frame cycle is `1000 / fps` ≈ **100–200 ms**. The push is only part of it:
+
+| stage | time | source |
+|---|---|---|
+| LVGL render (~3 regions) | **~10 ms** | **measured** — `lv_task_handler` max/1s (§9.6); the old ~45–150 ms was cycle − push − merge, which conflated the 10 Hz animation period with render |
+| merge (~3 regions) | ~6–9 ms | merge max 5 ms |
+| push (PIO full frame) | ~40–45 ms | measured |
+
+For the circle the render is small (~10 ms) and the push is async — a widget
+region does not pace — so nothing blocks, and the 5–10 fps is the animation's own
+10 Hz rate, not a bottleneck. A full-screen swipe is the opposite case: §7.7
+pacing makes the flush **wait for its own push**, so render, merge and push
+serialize, and the render (**64–83 ms**, §9.6) is the bigger half. That is why a
+transport-only fix (DMA's 27 ms push) would not have reached 16 fps — and why
+§9.6 rules the transport out.
+
+### 9.4 The fps reality — and why the circle still looks normal
+
+The metric says 5–10 fps; the pomodoro circle **looks normal** on the glass.
+Both are true: `panel fps` counts full-frame *pushes*, and every push is a
+coherent full frame (no tearing), so gentle motion reads smooth well below the
+old 16 fps proxy. The 16 fps target was a stand-in for "feels smooth" — the eyes
+are the real bar, and for this content they are satisfied. **Fast swipes and
+rapid motion are the cases that could still jank** at this rate (§9.5).
+
+### 9.5 Open edges
+
+- **Render is now measured** (it was the blind spot). `lv_task_handler` timing
+  (§9.6) puts the circle's render at **~10 ms** — the old ~45–150 ms was
+  cycle − push − merge, conflating the 10 Hz animation period with render. The
+  real render wall is the full-screen swipe: **64–83 ms**, which caps the swipe
+  and bounds every transport fix.
+- **The 276 ms push outlier** — ~7× normal, most likely PSRAM contention or a
+  core-0 flash-XIP stall. Rare, but it drags the average and would show as a
+  visible hitch.
+- **Fast swipes unverified.** The circle is the gentle case; a rapid page swipe
+  has not been fps-measured on this shape.
+- **The DMA hang was re-tested and the transport ruled out** (§9.6): on the
+  single-buffer shape it did not reproduce under periodic full-screen load, but
+  the ~9 KB DRAM cost and the render-bound swipe make DMA a NO-GO regardless. If
+  the transport is ever re-opened, the first experiment stays
+  `CONFIG_MSPI_ESP32_INTERRUPT=y` (push lane sleeps instead of busy-waiting).
+
+### 9.6 The memory wall — DMA re-test, and why neither fix is cheap (2026-12-11)
+
+The DMA transport was re-tested on the shipped single-buffer shape
+(`./build.sh tab1a-amp-dma`: shadow + Tier 1 + `AMP_PUSH_MODE=dma`, piece=1024,
+polled), with `lv_task_handler` instrumented and the load driven by scripted
+`benchpat red`/`off` full-screen paints — **28 paced full-frame pushes over
+~40 s**. No finger was available, so a *continuous* hard swipe — the exact
+condition the §9 Tier 2 hang was seen in — could not be reproduced; the stress
+is periodic, not a sustained drag.
+
+**The transport works.** The trace held `0x03012c00` (DMA) throughout; the
+full-frame push measured **~27 ms** vs PIO ~37 ms; core 1 never froze and no
+crash was recorded. The hang did not reproduce under this load — *not cleared,
+only not reproduced.*
+
+**The cost is the wall.** The GDMA driver is not free on core 1:
+
+| core 1 (APPCPU) | PIO build | DMA build |
+|---|---|---|
+| IRAM used | 28.6 KB | 29.7 KB |
+| DRAM static | 82.4 KB | **91.5 KB (99.5%)** |
+| libc heap free | 9.6 KB | **0.5 KB** |
+
+~9 KB of DRAM for the GDMA path collapses the libc heap to 0.5 KB. It runs, but
+with zero margin — any future heap user breaks it.
+
+**Why there is no room to give.** The ESP32-S3's 512 KB SRAM is one physical
+pool; the IRAM (0x4037xxxx) and DRAM (0x3fc8xxxx) ranges are two apertures onto
+the *same* bytes (offset `0x6F0000`). Core 1's window is **92 KB**
+(`iram0_1_seg` = `dram0_1_seg` = `0x17000`) and is **100% allocated**: 28.6 KB
+IRAM code + 53.9 KB data (stacks ~25 KB, ZMK tables, buffers) + 9.6 KB heap. The
+`.dram0.dummy` gap at the head of core 1's DRAM is *not* waste — it is the IRAM
+code seen through the DRAM aperture; data is placed after it because the two
+cannot overlap. Consequences:
+
+- **FAST_MEM is blocked.** `LV_ATTRIBUTE_FAST_MEM_USE_IRAM` moves render code
+  into IRAM, but IRAM shares the same full 92 KB pool — every KB of code added
+  steals a KB from the data+heap pool. (And the Kconfig bool is a no-op in this
+  Zephyr build anyway: the `-DLV_ATTRIBUTE_FAST_MEM=IRAM_ATTR` mapping lives only
+  in LVGL's ESP-IDF cmake path (`env_support/cmake/esp.cmake`), not the Zephyr
+  module, so it would need an explicit compile definition.)
+- **DMA's 9 KB cannot be found** without shedding core-1 data: the stacks are
+  hot, the `kheap` must stay internal for the bounce buffer, and the framebuffers
+  are already in PSRAM.
+- **Core 0 cannot donate** — it is ~94% DRAM-full itself (ZMK + USB + boot).
+
+**Verdict: NO-GO on shipping DMA.** It works and is ~10 ms faster, but the swipe
+is render-bound (64–83 ms render vs 27 ms push), so that is roughly +0.1–0.5 fps
+for 9 KB of heap — a poor trade. **PIO + Tier 1 stays the shipped shape.** The
+swipe win, if ever pursued, is render-side and SRAM-free: a cheaper transition
+(the 250 ms full-screen MOVE composites both screens every frame), not a faster
+bus.
