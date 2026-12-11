@@ -409,20 +409,16 @@ static void nav_apply(void) {
     }
 
     lv_obj_t *page = page_get(target);
-    lv_screen_load_anim_t anim = LV_SCREEN_LOAD_ANIM_FADE_ON;
 
     if (from_splash) {
         /* First real navigation tears down the splash for good. */
         splash_page = NULL;
-    } else if (target > from) {
-        anim = LV_SCREEN_LOAD_ANIM_MOVE_LEFT;
-    } else if (target < from) {
-        anim = LV_SCREEN_LOAD_ANIM_MOVE_RIGHT;
+        lv_screen_load_anim(page, LV_SCREEN_LOAD_ANIM_FADE_ON, 250, 0, true);
+    } else {
+        /* No slide — instant. lv_screen_load keeps the old page
+         * (auto_del=false); the pages[] cache relies on that. */
+        lv_screen_load(page);
     }
-
-    /* ~61 ms per full frame, so the animation is short; auto_del frees the
-     * splash and keeps the cached pages. */
-    lv_screen_load_anim(page, anim, 250, 0, from_splash);
     touch_dbg_refresh();
     atomic_set(&current_idx, target);
     restyle_dots(target);
