@@ -166,6 +166,18 @@
 #define AMP_ACT_DONE 0x80U
 #define AMP_BENCH_INDEV_DIAG                                                                       \
     24 /* pointer indevs: [24]=first cb is bench, [15:12]=count, [11:0]=read_cb polls */
+/* Double-buffer backpressure counters. wait_free's deadline exit is the one path
+ * where the renderer writes a frame the push lane still owns: overlap tears the
+ * scan-out, and a handoff still standing gets clobbered so its frame is skipped. */
+#define AMP_BENCH_DB_TIMEOUT 40 /* wait_free timed out waiting for a free frame */
+#define AMP_BENCH_DB_OVERLAP 41 /* ... pusher was streaming the merge buf (tear) */
+#define AMP_BENCH_DB_SKIP 42    /* ... an unpushed handoff stood (skip) */
+/* LVGL render-loop timing: display_tick_cb wraps lv_task_handler (one UI iteration
+ * = render + flush-wait). The render cost the frame-path stats (push/merge) cannot
+ * see. last/max in us, n = iterations since boot. Cells 60-62 are unassigned. */
+#define AMP_BENCH_LVTH_US_LAST 60
+#define AMP_BENCH_LVTH_US_MAX  61
+#define AMP_BENCH_LVTH_N       62
 /* shm0 above `user_dram_end` is SoC-reserved and only partly borrowable: cells
  * below 0x3fce5800 hold writes across warm resets and nothing else touches
  * them, while cells from 0x3fce5800 up answer with values that change between
@@ -262,6 +274,12 @@ struct amp_bench {
 
 BUILD_ASSERT(AMP_BENCH_BASE + sizeof(struct amp_bench) <= 0x3fce5800U,
              "bench cells must stay below the SoC-owned shm0 tail");
+
+/* LVGL render-loop timing, defined at the lv_task_handler call site in
+ * app/src/display/main.c and copied into the bench cells by appcpu_psram.c. */
+extern volatile uint32_t zmk_lvth_us_last;
+extern volatile uint32_t zmk_lvth_us_max;
+extern volatile uint32_t zmk_lvth_n;
 
 /*
  * What the faulting core could see about itself, beyond the register frame: the

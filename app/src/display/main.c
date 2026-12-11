@@ -72,7 +72,23 @@ static void display_setup_rotation(void) {
 
 #endif
 
-void display_tick_cb(struct k_work *work) { lv_task_handler(); }
+/* LVGL render-loop timing (bench): the UI iteration cost the frame-path stats
+ * cannot see. Written here at the lv_task_handler call site, copied into the
+ * bench cells by appcpu_psram.c's bench_stats_tick. */
+volatile uint32_t zmk_lvth_us_last;
+volatile uint32_t zmk_lvth_us_max;
+volatile uint32_t zmk_lvth_n;
+
+void display_tick_cb(struct k_work *work) {
+    uint32_t t0 = k_cycle_get_32();
+    lv_task_handler();
+    uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+    zmk_lvth_us_last = us;
+    if (us > zmk_lvth_us_max) {
+        zmk_lvth_us_max = us;
+    }
+    zmk_lvth_n++;
+}
 
 K_WORK_DEFINE(display_tick_work, display_tick_cb);
 

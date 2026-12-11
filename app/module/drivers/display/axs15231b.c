@@ -174,6 +174,17 @@ struct axs15231b_data {
     /* Area merged into the frame under construction, cleared on its last band.
      * Flush lane only, hence not atomic. */
     uint32_t frame_area_px;
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+    /* Two shadows: the flush lane merges into db_merge_buf while the pusher
+     * streams db_push_idx; db_ready_idx is the handoff (the frame handed to the
+     * pusher, -1 none). db_active is the newest complete frame, for the
+     * wake/recovery re-push. The two atomics are the only cross-thread state;
+     * db_merge_buf and frame_area_px stay flush-lane-private. */
+    atomic_t db_push_idx;
+    atomic_t db_ready_idx;
+    atomic_t db_active;
+    uint16_t db_merge_buf; /* flush lane only */
+#endif
 #endif
 };
 
@@ -581,10 +592,21 @@ static uint16_t axs_rotate_scratch[AXS_ROTATE_STRIP_ROWS * AXS_WIDTH] __aligned(
  * Full physical frame (300 KB) in PSRAM, on the same GDMA path as
  * `.lvgl_buf`: the transpose fills it and streams ONE RAMWR. A frame split
  * into many CS-asserted RAMWRC chunks is not proven on this panel (60-chunk
- * streaming painted scattered pixel runs).
+ * streaming painted scattered pixel runs). The double-buffer route keeps a
+ * second frame so the next one can merge while this streams (see
+ * CONFIG_AXS15231B_DOUBLE_BUFFER); every other route uses index 0 only.
  */
-static uint16_t axs_rotate_frame[AXS_WIDTH * AXS_HEIGHT] Z_GENERIC_SECTION(.ext_ram.bss)
+#define AXS_FRAME_PX (AXS_WIDTH * AXS_HEIGHT)
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+#define AXS_FRAME_COUNT 2
+#else
+#define AXS_FRAME_COUNT 1
+#endif
+
+static uint16_t axs_rotate_frame[AXS_FRAME_COUNT][AXS_FRAME_PX] Z_GENERIC_SECTION(.ext_ram.bss)
     __aligned(4);
+
+static inline uint16_t *axs_frame(int idx) { return axs_rotate_frame[idx]; }
 
 static void axs_rotate_strip(const uint16_t *src, uint16_t pitch, uint16_t y0, uint16_t rows) {
     for (uint16_t x = 0; x < AXS_WIDTH; x++) {
@@ -614,20 +636,20 @@ static bool axs_frame_is_rotated(const struct display_buffer_descriptor *desc) {
 #endif
 }
 
-/* Transpose a full logical frame into the portrait PSRAM frame. Both the
+/* Transpose a full logical frame into the portrait PSRAM frame @idx. Both the
  * synchronous full-refresh route and the shadow route stream exactly that
  * frame; only who waits for the bus differs. */
-static void axs_transpose_into_frame(const uint16_t *src, uint16_t pitch) {
+static void axs_transpose_into_frame(const uint16_t *src, uint16_t pitch, int idx) {
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     uint32_t t0 = k_cycle_get_32();
 #endif
+    uint16_t *dst_frame = axs_frame(idx);
 
     for (uint16_t y0 = 0; y0 < AXS_HEIGHT; y0 += AXS_ROTATE_STRIP_ROWS) {
         uint16_t rows = MIN(AXS_ROTATE_STRIP_ROWS, (uint16_t)(AXS_HEIGHT - y0));
 
         axs_rotate_strip(src, pitch, y0, rows);
-        memcpy(axs_rotate_frame + (uint32_t)y0 * AXS_WIDTH, axs_rotate_scratch,
-               (size_t)rows * AXS_WIDTH * 2);
+        memcpy(dst_frame + (uint32_t)y0 * AXS_WIDTH, axs_rotate_scratch, (size_t)rows * AXS_WIDTH * 2);
     }
 
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
@@ -655,9 +677,9 @@ static int axs15231b_write_rotated(const struct device *dev,
     }
 
     /* Transpose strip by strip into the physical frame, then stream it once. */
-    axs_transpose_into_frame(src, desc->pitch);
+    axs_transpose_into_frame(src, desc->pitch, 0);
 
-    return axs15231b_tx_color(dev, AXS_CMD_RAMWR, axs_rotate_frame, sizeof(axs_rotate_frame));
+    return axs15231b_tx_color(dev, AXS_CMD_RAMWR, axs_frame(0), AXS_FRAME_PX * sizeof(uint16_t));
 }
 
 #if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
@@ -677,9 +699,11 @@ static struct k_work_q axs_push_wq;
  * (479 - X); that column's h pixels are contiguous in the shadow, striding the
  * VDB pitch in the source. */
 static void axs_shadow_merge(uint16_t lx, uint16_t ly, uint16_t w, uint16_t h, const uint16_t *src,
-                             uint16_t pitch) {
+                             uint16_t pitch, int buf) {
+    uint16_t *frame = axs_frame(buf);
+
     for (uint16_t c = 0; c < w; c++) {
-        uint16_t *dst = axs_rotate_frame + (uint32_t)(AXS_HEIGHT - 1 - (lx + c)) * AXS_WIDTH + ly;
+        uint16_t *dst = frame + (uint32_t)(AXS_HEIGHT - 1 - (lx + c)) * AXS_WIDTH + ly;
         const uint16_t *s = src + c;
 
         for (uint16_t r = 0; r < h; r++) {
@@ -693,6 +717,66 @@ static void axs_shadow_request_push(struct axs15231b_data *data) {
     k_work_submit_to_queue(&axs_push_wq, &data->push_work);
 }
 
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+/* The frame the flush lane merges into: the double buffer alternates it, every
+ * other route stays on frame 0. */
+#define AXS_MERGE_BUF(data) ((data)->db_merge_buf)
+
+/* Frame start: the flush lane may merge only into a frame the pusher is not
+ * streaming and that does not still hold an unpushed handoff — merging into the
+ * first tears the push, into the second overwrites (skips) a frame. When the
+ * pusher keeps up (the point of the route) both are already true and this does
+ * not wait; the bounded poll is the backpressure that keeps the renderer at most
+ * one frame ahead of the bus. */
+#define AXS_DB_TIMEOUT_MS 120U
+
+static void axs_db_wait_free(struct axs15231b_data *data) {
+    int buf = data->db_merge_buf;
+    uint32_t deadline = k_uptime_get_32() + AXS_DB_TIMEOUT_MS;
+
+    while (atomic_get(&data->db_ready_idx) != -1 || atomic_get(&data->db_push_idx) == buf) {
+        if (k_uptime_get_32() >= deadline) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
+            /* Deadline exit, not the free-condition: the renderer is about to
+             * write a frame the push lane still owns. Count which failure the
+             * overrun exposes — overlap tears the scan-out, a standing handoff
+             * is clobbered and its frame skipped. */
+            zmk_axs_stats.db_timeout_n++;
+            if (atomic_get(&data->db_push_idx) == buf) {
+                zmk_axs_stats.db_overlap_n++;
+            }
+            if (atomic_get(&data->db_ready_idx) != -1) {
+                zmk_axs_stats.db_skip_n++;
+            }
+#endif
+            break;
+        }
+        k_sleep(K_MSEC(1));
+    }
+}
+
+/* Frame complete: hand the merged frame to the pusher and move to the other
+ * one. Async — the flush lane does not wait for the bus; the next frame's
+ * axs_db_wait_free() is what bounds it to one frame in flight. */
+static void axs_db_handoff(struct axs15231b_data *data) {
+    atomic_set(&data->db_ready_idx, data->db_merge_buf);
+    atomic_set(&data->db_active, data->db_merge_buf);
+    axs_shadow_request_push(data);
+    data->db_merge_buf = 1 - data->db_merge_buf;
+}
+
+/* Wake / recovery / bench: re-stream the newest complete frame. */
+static void axs_db_repush(struct axs15231b_data *data) {
+    atomic_set(&data->db_ready_idx, atomic_get(&data->db_active));
+    axs_shadow_request_push(data);
+}
+#else
+#define AXS_MERGE_BUF(data) 0
+static inline void axs_db_wait_free(struct axs15231b_data *data) { ARG_UNUSED(data); }
+static inline void axs_db_handoff(struct axs15231b_data *data) { ARG_UNUSED(data); }
+static inline void axs_db_repush(struct axs15231b_data *data) { axs_shadow_request_push(data); }
+#endif
+
 /*
  * A frame landed in the shadow: ask for it, and when it covers most of the
  * screen wait until it is on the glass. The panel costs ~45 ms per full frame
@@ -700,7 +784,11 @@ static void axs_shadow_request_push(struct axs15231b_data *data) {
  * single shadow before the pusher gets there — a slide that reads as a jump.
  * Widget flushes (a 108x76 tile) stay async: a tap must never queue behind the
  * bus, and the sweep-vs-widget area gap is over an order of magnitude.
+ *
+ * Single-buffer only: the double buffer replaces this wait with the async
+ * handoff + the next frame's axs_db_wait_free() backpressure.
  */
+#if !IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
 #define AXS_PACE_FRAME_MIN_PX ((uint32_t)AXS_WIDTH * AXS_HEIGHT * 3 / 4)
 #define AXS_PACE_TIMEOUT_MS 120U /* ~2 frames: a recovery holding the bus must not hold LVGL */
 
@@ -719,6 +807,20 @@ static void axs_shadow_stream(struct axs15231b_data *data, uint32_t frame_area_p
         k_sem_take(&data->push_idle, K_MSEC(AXS_PACE_TIMEOUT_MS));
     }
 }
+#endif /* !AXS15231B_DOUBLE_BUFFER */
+
+/* End of a merged frame. Single buffer: the area-paced stream above (a full
+ * frame waits for its own push so a slide cannot overwrite itself). Double
+ * buffer: hand the frame off and return at once — the next frame's
+ * axs_db_wait_free() is the pacing, so render and push overlap. */
+static void axs_db_finish_frame(struct axs15231b_data *data, uint32_t frame_area_px) {
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+    ARG_UNUSED(frame_area_px);
+    axs_db_handoff(data);
+#else
+    axs_shadow_stream(data, frame_area_px);
+#endif
+}
 
 static void axs_push_handler(struct k_work *work) {
     const struct device *dev = DEVICE_DT_INST_GET(0);
@@ -729,10 +831,32 @@ static void axs_push_handler(struct k_work *work) {
 
     while (atomic_set(&data->push_dirty, 0) != 0) {
         int err;
+        int idx;
 
         if (!data->initialized || data->recovering) {
             break;
         }
+
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+        /* Atomically take the handed-off frame; nothing ready (-1) means the
+         * dirty flag was spurious. A CAS, not a read-then-clear: the flush lane
+         * can hand off a newer frame in between, and a plain clear would drop
+         * it — the retry takes the newest, which is the frame worth showing. */
+        bool took = false;
+
+        while ((idx = atomic_get(&data->db_ready_idx)) >= 0) {
+            if (atomic_cas(&data->db_ready_idx, idx, -1)) {
+                took = true;
+                break;
+            }
+        }
+        if (!took) {
+            break;
+        }
+        atomic_set(&data->db_push_idx, idx);
+#else
+        idx = 0;
+#endif
 
         /* CASET must precede every RAMWR: it re-arms the write pointer and sets
          * the row wrap. A bare RAMWR writes into nowhere after the first
@@ -743,13 +867,20 @@ static void axs_push_handler(struct k_work *work) {
         err = axs15231b_tx_cmd(dev, AXS_CMD_CASET, caset, sizeof(caset));
         if (err != 0) {
             LOG_ERR("shadow push CASET failed: %d", err);
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+            atomic_set(&data->db_push_idx, -1);
+#endif
             break;
         }
 
         /* A merge concurrent with the push tears at worst transiently — one
          * frame mixing two instants — and the re-push check at the loop top
          * keeps eventual freshness. */
-        err = axs15231b_tx_color(dev, AXS_CMD_RAMWR, axs_rotate_frame, sizeof(axs_rotate_frame));
+        err =
+            axs15231b_tx_color(dev, AXS_CMD_RAMWR, axs_frame(idx), AXS_FRAME_PX * sizeof(uint16_t));
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+        atomic_set(&data->db_push_idx, -1);
+#endif
         if (err != 0) {
             LOG_ERR("shadow push failed: %d", err);
             break;
@@ -782,9 +913,10 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
      * frame and the completed frame streams from the push lane. Bounds are the
      * logical 480x320 box at rotation 90 — `x` spans AXS_HEIGHT, `y` AXS_WIDTH. */
     if (x == 0 && y == 0 && axs_frame_is_rotated(desc)) {
-        axs_transpose_into_frame((const uint16_t *)buf, desc->pitch);
+        axs_db_wait_free(data);
+        axs_transpose_into_frame((const uint16_t *)buf, desc->pitch, AXS_MERGE_BUF(data));
         if (!desc->frame_incomplete) {
-            axs_shadow_stream(data, (uint32_t)desc->width * desc->height);
+            axs_db_finish_frame(data, (uint32_t)desc->width * desc->height);
         }
         return 0;
     }
@@ -794,7 +926,13 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
         uint32_t t0 = k_cycle_get_32();
 #endif
 
-        axs_shadow_merge(x, y, desc->width, desc->height, (const uint16_t *)buf, desc->pitch);
+        /* First region of a frame: the double buffer waits here for a frame the
+         * pusher is not using; frame_area_px is 0 exactly at that point. */
+        if (data->frame_area_px == 0) {
+            axs_db_wait_free(data);
+        }
+        axs_shadow_merge(x, y, desc->width, desc->height, (const uint16_t *)buf, desc->pitch,
+                         AXS_MERGE_BUF(data));
         data->frame_area_px += (uint32_t)desc->width * desc->height;
 
 #if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
@@ -807,7 +945,7 @@ static int axs15231b_write(const struct device *dev, const uint16_t x, const uin
 #endif
 
         if (!desc->frame_incomplete) {
-            axs_shadow_stream(data, data->frame_area_px);
+            axs_db_finish_frame(data, data->frame_area_px);
             data->frame_area_px = 0;
         }
         return 0;
@@ -928,7 +1066,7 @@ static int axs15231b_blanking_off(const struct device *dev) {
     /* SLPIN may drop GRAM on this controller: the shadow is the only place
      * the current frame still exists, so wake means re-push. */
     if (data->initialized) {
-        axs_shadow_request_push(data);
+        axs_db_repush(data);
     }
 #endif
     return err;
@@ -1049,6 +1187,12 @@ static int axs15231b_init(const struct device *dev) {
     k_work_queue_start(&axs_push_wq, axs_push_wq_stack, K_THREAD_STACK_SIZEOF(axs_push_wq_stack),
                        AXS_PUSH_WQ_PRIO, NULL);
     k_thread_name_set(&axs_push_wq.thread, "axs_push");
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+    /* -1 = "no frame"; 0 would read as a real buffer index. db_merge_buf and
+     * db_active start on frame 0 (bss zero is correct for those). */
+    atomic_set(&data->db_push_idx, -1);
+    atomic_set(&data->db_ready_idx, -1);
+#endif
 #endif
 
     if (cfg->reset.port != NULL) {
@@ -1120,7 +1264,7 @@ int zmk_axs15231b_recover(const struct device *dev, bool hard) {
 #if IS_ENABLED(CONFIG_AXS15231B_SHADOW_FB)
     /* The shadow still holds the pre-fault frame: put it straight back. */
     if (data->initialized) {
-        axs_shadow_request_push(data);
+        axs_db_repush(data);
     }
 #endif
     return 0;
@@ -1140,10 +1284,17 @@ int zmk_axs15231b_bench_pattern(const struct device *dev, uint16_t rgb565, uint3
     /* Paints over whatever LVGL merges next — the caller parks the render
      * source, and re-arms the push each request so the pattern outlives one
      * in-flight frame. The fill races the push worker unsynchronised: mixing
-     * two solid colours is still a solid screen.
+     * two solid colours is still a solid screen. The double buffer paints the
+     * frame the re-push will stream (db_active).
      */
-    for (size_t i = 0; i < ARRAY_SIZE(axs_rotate_frame); i++) {
-        axs_rotate_frame[i] = rgb565;
+#if IS_ENABLED(CONFIG_AXS15231B_DOUBLE_BUFFER)
+    uint16_t *frame = axs_frame(atomic_get(&data->db_active));
+#else
+    uint16_t *frame = axs_frame(0);
+#endif
+
+    for (uint32_t i = 0; i < AXS_FRAME_PX; i++) {
+        frame[i] = rgb565;
     }
 
     if (rd_sample != NULL) {
@@ -1151,10 +1302,10 @@ int zmk_axs15231b_bench_pattern(const struct device *dev, uint16_t rgb565, uint3
          * value must be the colour twice, or the wire carries garbage while
          * errno stays clean.
          */
-        *rd_sample = ((uint32_t)axs_rotate_frame[1] << 16) | axs_rotate_frame[0];
+        *rd_sample = ((uint32_t)frame[1] << 16) | frame[0];
     }
 
-    axs_shadow_request_push(data);
+    axs_db_repush(data);
 
     return 0;
 }

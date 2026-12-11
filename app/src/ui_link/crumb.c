@@ -603,6 +603,12 @@ static void print_bench(const struct shell *sh) {
     shell_print(sh, "  since boot: %u pushes, %u merges (max %u us), transpose max %u us",
                 b->cell[AMP_BENCH_PUSH_N], b->cell[AMP_BENCH_MERGE_N],
                 b->cell[AMP_BENCH_MERGE_US_MAX], b->cell[AMP_BENCH_TRANSPOSE_US_MAX]);
+    shell_print(sh, "  db backpressure: %u timeouts (%u overlap/tear, %u skip)",
+                b->cell[AMP_BENCH_DB_TIMEOUT], b->cell[AMP_BENCH_DB_OVERLAP],
+                b->cell[AMP_BENCH_DB_SKIP]);
+    shell_print(sh, "  lv_task_handler: last %u us, max/1s %u us, n %u",
+                b->cell[AMP_BENCH_LVTH_US_LAST], b->cell[AMP_BENCH_LVTH_US_MAX],
+                b->cell[AMP_BENCH_LVTH_N]);
     shell_print(
         sh, "  touch: worst indev poll gap %u ms (last %u), worst event->poll latency %u ms",
         b->cell[AMP_BENCH_GAP_MAX_MS], b->cell[AMP_BENCH_LG1], b->cell[AMP_BENCH_LAT_MAX_MS]);

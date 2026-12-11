@@ -24,6 +24,9 @@ struct zmk_axs_stats {
     volatile uint32_t transpose_us_max; /* software rotate into the PSRAM frame */
     volatile uint32_t merge_n;          /* shadow-route partial region merges */
     volatile uint32_t merge_us_max;
+    volatile uint32_t db_timeout_n; /* double-buffer: wait_free deadline exits */
+    volatile uint32_t db_overlap_n; /* ... pusher still on the merge buf (tear) */
+    volatile uint32_t db_skip_n;    /* ... an unpushed handoff still stood (skip) */
 };
 
 extern struct zmk_axs_stats zmk_axs_stats;

@@ -61,3 +61,17 @@ config AXS15231B_FORCE_PIO
 	  content. Force the PIO request so the FIFO is CPU-fed from any buffer.
 	  Slower frames, still one transaction per frame. Bench only.
 
+config AXS15231B_DOUBLE_BUFFER
+	bool "Keep two shadow frames so the next frame renders while one pushes"
+	default n
+	depends on AXS15231B_SHADOW_FB
+	help
+	  The single shadow serialises a screen sweep: the flush lane waits for the
+	  pusher to finish a full frame before the next frame may merge into the same
+	  buffer, so render and push never overlap and a slide runs at render+push per
+	  frame. With two frames the flush lane merges frame N+1 into the free frame
+	  while the pusher streams frame N, and only waits when it would otherwise
+	  overwrite a frame that is still pushing or still unpushed (backpressure).
+	  Costs one more 300 KB PSRAM frame. The panel still sees one full-width
+	  RAMWR per frame - the wire shape is unchanged. Bench only.
+

@@ -812,6 +812,13 @@ static void bench_stats_tick(void) {
     bcell(AMP_BENCH_MERGE_N, zmk_axs_stats.merge_n);
     bcell(AMP_BENCH_MERGE_US_MAX, zmk_axs_stats.merge_us_max);
     bcell(AMP_BENCH_TRANSPOSE_US_MAX, zmk_axs_stats.transpose_us_max);
+    bcell(AMP_BENCH_DB_TIMEOUT, zmk_axs_stats.db_timeout_n);
+    bcell(AMP_BENCH_DB_OVERLAP, zmk_axs_stats.db_overlap_n);
+    bcell(AMP_BENCH_DB_SKIP, zmk_axs_stats.db_skip_n);
+    bcell(AMP_BENCH_LVTH_US_LAST, zmk_lvth_us_last);
+    bcell(AMP_BENCH_LVTH_US_MAX, zmk_lvth_us_max);
+    bcell(AMP_BENCH_LVTH_N, zmk_lvth_n);
+    zmk_lvth_us_max = 0; /* windowed peak: the next ~1 s window starts fresh */
     bcell(AMP_BENCH_GAP_MAX_MS, bench_gap_max_ms);
     bcell(AMP_BENCH_LG1, bench_gap_last_ms);
     bcell(AMP_BENCH_LAT_MAX_MS, bench_lat_max_ms);
