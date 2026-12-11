@@ -262,8 +262,10 @@ static void axs15231b_touch_work_handler(struct k_work *work) {
 /* Own workqueue, not sysworkq: a latched mailbox stalls one I2C read up to
  * ~300 ms (bench-measured) and hard recovery sleeps — sysworkq is cooperative
  * here and shared with ZMK/settings work that must not wait behind a frozen
- * touch panel. Preemptive 7 sits below the LVGL flush thread (6). */
-#define AXS_TOUCH_WQ_PRIO K_PRIO_PREEMPT(7)
+ * touch panel. Preemptive 0 (highest) keeps touch ahead of the LVGL flush
+ * thread (6) and all other preemptive work; the cooperative display queue (-2)
+ * cannot be preempted, so render-phase touch stays bounded by the frame render. */
+#define AXS_TOUCH_WQ_PRIO K_PRIO_PREEMPT(0)
 #define AXS_TOUCH_WQ_STACK_SIZE 2048
 
 K_THREAD_STACK_DEFINE(axs_touch_wq_stack, AXS_TOUCH_WQ_STACK_SIZE);
