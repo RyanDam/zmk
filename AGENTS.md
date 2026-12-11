@@ -10,6 +10,15 @@ ZMK keyboard firmware (Zephyr RTOS). This is a fork: `origin` = RyanDam/zmk, `up
 - If the user gives a topic or goal they want to achieve, also present a detailed implementation plan first and wait for confirmation.
 - During implementation, do NOT commit or push anything. When the implementation is done, ask the user to review the changes.
 - After review, the user may commit or discard (fully or partially) the changes themselves. Don't be surprised by that — just double-check with git history afterwards.
+- **Definition of done:** a task may accumulate debug/test-bench code along the
+  way, but it is only *done* when that scaffolding is stripped back to the least
+  code that implements the feature. Critical findings from debugging, benching,
+  or research must be written into the docs (workspace `docs/` or
+  `zmk/esp-port/*.md`) — not left only in code, commits, or chat.
+- **Work autonomously:** do the work end-to-end yourself — verify with the bench
+  instruments, scripted gestures, and logs/crumb rather than bouncing tests back
+  to the user. Only ask the user to test when the check physically requires a
+  human (e.g., eyes on the glass, holding the board).
 
 ## Branch features (vs `main`)
 
@@ -42,6 +51,20 @@ west build -b nice_nano@1 --pristine -S studio-rpc-usb-uart -s app \
 `-DZMK_CONFIG` is required — it points west at the external config repo containing the coban shields. ESP builds must use `-p always` so a stale CMake cache can't pin the wrong toolchain variant (Zephyr 4.4 removed the legacy `espressif` variant; use `cross-compile` + `ESPRESSIF_TOOLCHAIN_PATH` — see `esp-port/toolchain-esp32.md`).
 
 Generic upstream build (for other boards/shields): `cd app && west build -b <board> -- -DSHIELD=<shield>`.
+
+## ESP32-S3 / Coban Tab 1a board
+
+- **Boot / reset by hand:** a CP210x or CH343 USB-TTL on the board's EN/BOOT
+  lines puts it into the bootloader or resets it — the role
+  `esp-port/bringup/tab1a-dongle-reset.py` drives. These USB-TTLs carry **no
+  UART debug**; don't look for logs on them.
+- **Production USB is HID:** the shipping Tab 1a enumerates as **USB HID** on
+  GPIO19/GPIO20 (the S3's USB D−/D+), AMP or not. **Do not burn the USB-PHY
+  eFuse** — the internal PHY must stay enabled.
+- **Debug logs / flashing without HID:** the S3's USB (GPIO19/20) runs **either**
+  USB HID **or** the USB-Serial-JTAG console, not both. For a task that doesn't
+  need HID, build a variant with **HID off and USB-Serial-JTAG on** — that gives
+  a console for debug logs and a serial port to flash over.
 
 ## Generated files, carried patches, bench instruments
 
