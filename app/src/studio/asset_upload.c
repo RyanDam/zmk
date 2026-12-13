@@ -36,6 +36,7 @@
 #include <zmk/studio/rpc.h>
 
 #include "asset_upload.h"
+#include "gif_validate.h"
 
 LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 
@@ -306,6 +307,15 @@ static void flush_work_fn(struct k_work *work) {
             LOG_WRN("upload '%s': CRC %08x != expected %08x - live image untouched", s->name, crc,
                     s->want_crc);
             strncpy(commit_err, "crc mismatch", sizeof(commit_err) - 1);
+            goto done;
+        }
+
+        /* A gif AnimatedGIF cannot open would only ever render as a black
+         * background; refuse it here so the reason reaches the host and the
+         * manifest never references it. */
+        if (s->kind == ZMK_ASSET_GIF &&
+            zmk_gif_validate(&staged, commit_err, sizeof(commit_err)) != 0) {
+            LOG_WRN("upload '%s': %s", s->name, commit_err);
             goto done;
         }
     }

@@ -323,6 +323,12 @@ static lv_obj_t *bg_shared; /* NULL = not built / died with its page */
  * the 200 ms sync tick owns the LVGL swap. */
 static char active_asset[ZMK_ASSET_NAME_MAX] = "animbg";
 static char bg_shown[ZMK_ASSET_NAME_MAX];
+/* Last asset the shared player failed to open. A gif that cannot be decoded
+ * must not be re-attempted on every 200 ms tick: each attempt re-reads and
+ * re-parses it from flash, and the spin starves the RPC thread (the link then
+ * looks wedged). Remember the failure and only retry when the active asset
+ * changes or the store is re-probed. */
+static char bg_failed[ZMK_ASSET_NAME_MAX];
 
 struct anim_slot {
     lv_obj_t *gif; /* NULL = free (or the gif died with its page)   */
@@ -461,6 +467,13 @@ static void anim_bg_sync(void) {
 
     const char *want = zmk_anim_active_get();
 
+    if (strcmp(bg_failed, want) == 0) {
+        /* Known-unopenable asset: leave the last good background (or black) in
+         * place and do NOT re-attempt the open every tick — the retry spin
+         * starves the RPC thread. Retried on active change / store re-probe. */
+        return;
+    }
+
     if (bg_shared != NULL && strcmp(bg_shown, want) != 0) {
         /* activate_asset: retire the old player; the next tick builds the new. */
         lv_obj_delete(bg_shared);
@@ -469,6 +482,7 @@ static void anim_bg_sync(void) {
     if (bg_shared == NULL) {
         bg_shared = anim_gif_player(target, want, anim_shared_died, NULL);
         if (bg_shared != NULL) {
+            bg_failed[0] = '\0';
             strncpy(bg_shown, want, sizeof(bg_shown) - 1);
             bg_shown[sizeof(bg_shown) - 1] = '\0';
             /* The player materialises on the tick, i.e. as the page's last
@@ -479,6 +493,10 @@ static void anim_bg_sync(void) {
                 lv_timer_create(anim_bg_freeze_cb, ANIM_BG_FREEZE_MS, bg_shared);
 
             lv_timer_set_repeat_count(freeze, 1); /* fires once, self-deletes */
+        } else {
+            /* Remember the failure so the next ticks skip it (see bg_failed). */
+            strncpy(bg_failed, want, sizeof(bg_failed) - 1);
+            bg_failed[sizeof(bg_failed) - 1] = '\0';
         }
     } else if (lv_obj_get_parent(bg_shared) != target) {
         lv_obj_set_parent(bg_shared, target);
@@ -529,6 +547,7 @@ static void anim_park_all_players(void) {
         }
     }
     bg_shown[0] = '\0';
+    bg_failed[0] = '\0'; /* store changed: give every asset another attempt */
 }
 
 static void anim_tick_cb(lv_timer_t *timer) {
