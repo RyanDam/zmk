@@ -97,6 +97,34 @@ static void anim_rebuild(void) {
     }
 }
 
+/* The gallery is tap-cycled, but an activation from the app (or a settings
+ * load at boot) must surface here too. Poll the active asset on the LVGL
+ * thread; when it changes under us, jump the gallery to it and rebuild. A tap
+ * moves cur_gif without moving the active asset, so cycling is untouched. */
+static char shown_active[ZMK_ASSET_NAME_MAX] = "";
+
+static void anim_screen_tick_cb(lv_timer_t *timer) {
+    const char *want = zmk_anim_active_get();
+
+    ARG_UNUSED(timer);
+    if (strcmp(shown_active, want) == 0) {
+        return;
+    }
+    strncpy(shown_active, want, sizeof(shown_active) - 1);
+    shown_active[sizeof(shown_active) - 1] = '\0';
+
+    const struct zmk_asset_info *bg = zmk_asset_find(want);
+    int total = gif_total();
+
+    for (int i = 0; i < total; i++) {
+        if (gif_at(i) == bg) {
+            cur_gif = i;
+            break;
+        }
+    }
+    anim_rebuild();
+}
+
 ZMK_UI_WORK_DEFINE(anim_tap_work, anim_tap_work_cb) {
     ARG_UNUSED(work);
 
@@ -112,6 +140,12 @@ static lv_obj_t *anim_page_create(lv_obj_t *parent) {
     lv_obj_set_size(screen_root, lv_pct(100), lv_pct(100));
 
     anim_rebuild();
+
+    /* Seed the watcher with what the first build showed, then poll for
+     * external activations (app activate / settings load) on the LVGL thread. */
+    strncpy(shown_active, zmk_anim_active_get(), sizeof(shown_active) - 1);
+    shown_active[sizeof(shown_active) - 1] = '\0';
+    lv_timer_create(anim_screen_tick_cb, 200, NULL);
 
     return parent;
 }
