@@ -20,6 +20,7 @@ history up to commit `2ea31bdd`. Backlog status lives in
 | `display-touch-responsiveness.md` | the running AMP system: who owns display/touch/flash/PSRAM per core, frame/tap journeys, measured fps, pacing rules |
 | `appcpu-amp-findings.md` | AMP facts: how the S3 second core really boots, memory budgets, peripheral-ownership rules, flash barrier + read window, Kconfig traps |
 | `axs15231b-bringup-findings.md` | display/touch facts: QSPI wire protocol, the production frame, mode-3 inverter, RGB565 order, I²C open-drain trap, prior-work register |
+| `studio-rpc-upload-findings.md` | Studio RPC upload facts: logging is the hot path (immediate mode + 115200 console + per-packet INF = ~107 ms/call; the WRN caps + LOG_DBG fix), verified rates, and chunk loss = the macOS host throttle (c08) with the retry/reattach client contract |
 | `toolchain-esp32.md` | the Espressif cross-toolchain: why, install layout, exact compiler names, `ESPRESSIF_TOOLCHAIN_PATH` |
 | `bringup/README.md` | live-vs-archived table of the bench-only build fragments (`bringup/`) |
 | `patches/README.md` | one row per carried Zephyr/HAL patch: why, owner, how to retire (`apply-zephyr-patches.sh` re-applies after every `west update`) |
