@@ -98,6 +98,25 @@ struct ring_buf *zmk_rpc_get_rx_buf(void) { return &rpc_rx_buf; }
  * against the real request struct and the last read-callback window.
  */
 volatile struct zmk_rpc_diag_s zmk_rpc_diag;
+
+/* Stall-sentinel witnesses: where the RPC thread is and whether it moves. The
+ * sentinel latches these on a stall — a frozen beat means the thread is stuck
+ * inside one loop iteration, an advancing beat means it is spinning, and the
+ * stage names the phase. */
+volatile uint32_t zmk_rpc_wit_beat;    /* rpc_frame_collect outer iterations */
+volatile uint32_t zmk_rpc_wit_stage;   /* 0 idle, 1 collect, 2 decode, 3 handle, 4 send */
+volatile uint32_t zmk_rpc_wit_len;     /* bytes collected so far in the current frame */
+volatile uint32_t zmk_rpc_wit_framing; /* framing state-machine state */
+
+/* RX-path witnesses: did the bytes reach the decoder, and what happened to the
+ * frames. rxbytes is committed by the transport's serial_cb (see
+ * uart_rpc_transport.c); the rest are counted here. A wedge with rxbytes short
+ * of the sent payload means the bytes never arrived (USB OUT); rxbytes complete
+ * with a drop counter up means they arrived corrupt and framing discarded them. */
+volatile uint32_t zmk_rpc_wit_rxbytes;   /* bytes serial_cb committed to the RX ring */
+volatile uint32_t zmk_rpc_wit_frames_ok; /* frames collected whole and handed up */
+volatile uint32_t zmk_rpc_wit_frames_err; /* frames dropped on a framing error */
+volatile uint32_t zmk_rpc_wit_frames_tmo; /* frames dropped on the mid-frame byte timeout */
 #endif
 
 void zmk_rpc_rx_notify(void) { k_sem_give(&rpc_rx_sem); }
@@ -168,9 +187,19 @@ static size_t rpc_frame_collect(void) {
 
     rpc_framing_state = FRAMING_STATE_IDLE;
 
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+    zmk_rpc_wit_stage = 1; /* collect */
+#endif
+
     for (;;) {
         uint8_t *ring_data;
         uint32_t have = ring_buf_get_ptr(&rpc_rx_buf, &ring_data, 0);
+
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+        zmk_rpc_wit_beat++;
+        zmk_rpc_wit_len = (uint32_t)len;
+        zmk_rpc_wit_framing = (uint32_t)rpc_framing_state;
+#endif
 
         if (have == 0) {
             /* First byte of a frame may take forever (idle link); bytes of an
@@ -179,6 +208,9 @@ static size_t rpc_frame_collect(void) {
 
             if (k_sem_take(&rpc_rx_sem, wait) != 0) {
                 LOG_WRN("RPC frame stalled after %zu B, dropping", len);
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+                zmk_rpc_wit_frames_tmo++;
+#endif
                 return 0;
             }
 
@@ -192,6 +224,9 @@ static size_t rpc_frame_collect(void) {
             if (rpc_framing_state == FRAMING_STATE_ERR) {
                 LOG_WRN("RPC framing error after %zu B, resyncing", len);
                 ring_buf_consume(&rpc_rx_buf, i + 1);
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+                zmk_rpc_wit_frames_err++;
+#endif
                 return 0;
             }
 
@@ -208,6 +243,9 @@ static size_t rpc_frame_collect(void) {
             if (frame_done) {
                 ring_buf_consume(&rpc_rx_buf, i + 1);
                 rpc_diag_frame(len);
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+                zmk_rpc_wit_frames_ok++;
+#endif
                 return len;
             }
         }
@@ -335,7 +373,7 @@ int zmk_studio_send_response(const zmk_studio_Response *resp) {
 
     selected_transport->tx_notify(&rpc_tx_buf, 1, true, user_data);
 
-    LOG_INF("send_response: response sent (type=%d), tx_buf remaining=%u", resp->which_type,
+    LOG_DBG("send_response: response sent (type=%d), tx_buf remaining=%u", resp->which_type,
             ring_buf_size_get(&rpc_tx_buf));
 
 exit:
@@ -410,10 +448,13 @@ static void rpc_main(void) {
 #if IS_ENABLED(CONFIG_THREAD_ANALYZER)
         thread_analyzer_print(0);
 #endif // IS_ENABLED(CONFIG_THREAD_ANALYZER)
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+        zmk_rpc_wit_stage = 2; /* decode */
+#endif
         bool status = pb_decode(&stream, &zmk_studio_Request_msg, req);
 
         if (status) {
-            LOG_INF("RPC request decoded: subsystem=%d", req->which_subsystem);
+            LOG_DBG("RPC request decoded: subsystem=%d", req->which_subsystem);
             bool tunneled = false;
 #if IS_ENABLED(CONFIG_ZMK_STUDIO_RPC_UI_TUNNEL)
             tunneled = zmk_ui_link_rpc_tunnel_handle(req);
@@ -421,8 +462,14 @@ static void rpc_main(void) {
             if (!tunneled) {
                 zmk_studio_Response *const resp = &resp_pool;
 
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+                zmk_rpc_wit_stage = 3; /* handle */
+#endif
                 *resp = handle_request(req);
 
+#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
+                zmk_rpc_wit_stage = 4; /* send */
+#endif
                 int err = zmk_studio_send_response(resp);
 #if IS_ENABLED(CONFIG_THREAD_ANALYZER)
                 thread_analyzer_print(0);

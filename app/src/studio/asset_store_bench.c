@@ -247,25 +247,35 @@ static int crumb_scan(void) {
                 n++;
             }
 
-            snprintf(crumb_line[n], sizeof(crumb_line[n]), "stc a%x d%x n%x c%x",
+            snprintf(crumb_line[n], sizeof(crumb_line[n]), "stc cache%x head%x rx%x ok%x",
                      (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 8U],
                      (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 9U],
                      (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 10U],
                      (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 11U]);
             n++;
 
-            snprintf(crumb_line[n], sizeof(crumb_line[n]), "std nr%x rf%x c%x s%x i%x",
-                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 12U],
-                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 13U],
+            {
+                unsigned fl = b->cell[AMP_BENCH_PSCAN_WIN + 13U];
+
+                snprintf(crumb_line[n], sizeof(crumb_line[n]), "std rq%u in%u c%u h%u",
+                         (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 12U], fl & 1U,
+                         (fl >> 1U) & 1U, (fl >> 2U) & 1U);
+                n++;
+            }
+
+            snprintf(crumb_line[n], sizeof(crumb_line[n]), "stf cur%x ptr%x tot%u q%u",
                      (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 14U],
                      (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 15U],
-                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 16U]);
+                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 16U],
+                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 17U]);
             n++;
 
-            snprintf(crumb_line[n], sizeof(crumb_line[n]), "ste c%x s%x i%x",
-                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 17U],
-                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 18U],
-                     (unsigned)b->cell[AMP_BENCH_PSCAN_WIN + 19U]);
+            snprintf(crumb_line[n], sizeof(crumb_line[n]),
+                     "stw beat%u st%u len%u frm%u",
+                     (unsigned)(b->cell[AMP_BENCH_PSCAN_WIN + 18U] >> 8),
+                     (unsigned)(b->cell[AMP_BENCH_PSCAN_WIN + 18U] & 0xffU),
+                     (unsigned)(b->cell[AMP_BENCH_PSCAN_WIN + 19U] & 0xffffU),
+                     (unsigned)(b->cell[AMP_BENCH_PSCAN_WIN + 19U] >> 16));
             n++;
         }
     }
@@ -1058,9 +1068,17 @@ static const char *const stall_names[] = {
     "studio_rpc_thread", "uart_transport_read_thread", "asset_upload", "usbd", "sysworkq", "idle"};
 static uint32_t stall_words[ARRAY_SIZE(stall_names)];
 static uint32_t stall_found;
+static unsigned stall_total;
+static unsigned stall_queued;
+static struct k_thread *stall_rpc_obj;
 
 static void stall_probe(const struct k_thread *thread, void *user_data) {
     const char *name = k_thread_name_get((k_tid_t)thread);
+
+    stall_total++;
+    if ((thread->base.thread_state & _THREAD_QUEUED) != 0U) {
+        stall_queued++;
+    }
 
     if (name == NULL) {
         return;
@@ -1068,6 +1086,9 @@ static void stall_probe(const struct k_thread *thread, void *user_data) {
 
     for (unsigned int i = 0; i < ARRAY_SIZE(stall_names); i++) {
         if (strcmp(name, stall_names[i]) == 0) {
+            if (i == 0U) {
+                stall_rpc_obj = (struct k_thread *)thread;
+            }
             /* thread_state byte, the signed priority as stored, then the
              * name's first two letters for a self-check: one cell per mover. */
             stall_words[i] = ((uint32_t)thread->base.thread_state << 24) |
@@ -1102,6 +1123,8 @@ static void stall_timer_fn(struct k_timer *timer) {
     }
 
     stall_found = 0;
+    stall_total = 0;
+    stall_queued = 0;
     memset(stall_words, 0, sizeof(stall_words));
     k_thread_foreach(stall_probe, NULL);
 
@@ -1131,20 +1154,81 @@ static void stall_timer_fn(struct k_timer *timer) {
      * (producer kicked? callback entered? fill refused?), and the IN-EP
      * registers say whether the controller ever held it.
      */
-    extern volatile uint32_t zmk_rpc_tx_cnt[8];
+    extern volatile uint32_t zmk_rpc_wit_rxbytes;
+    extern volatile uint32_t zmk_rpc_wit_frames_ok;
 
-    bench->cell[AMP_BENCH_PSCAN_WIN + 8U] = DWC2_REG->daint;
-    bench->cell[AMP_BENCH_PSCAN_WIN + 9U] = DWC2_REG->dctl;
-    bench->cell[AMP_BENCH_PSCAN_WIN + 10U] = zmk_rpc_tx_cnt[0];
-    bench->cell[AMP_BENCH_PSCAN_WIN + 11U] = zmk_rpc_tx_cnt[1];
-    bench->cell[AMP_BENCH_PSCAN_WIN + 12U] = zmk_rpc_tx_cnt[2];
-    bench->cell[AMP_BENCH_PSCAN_WIN + 13U] = zmk_rpc_tx_cnt[3];
+    bench->cell[AMP_BENCH_PSCAN_WIN + 10U] = zmk_rpc_wit_rxbytes;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 11U] = zmk_rpc_wit_frames_ok;
 
-    for (unsigned int i = 1U; i <= 2U; i++) {
-        bench->cell[AMP_BENCH_PSCAN_WIN + 11U + 3U * i] = DWC2_REG->in_ep[i].diepctl;
-        bench->cell[AMP_BENCH_PSCAN_WIN + 12U + 3U * i] = DWC2_REG->in_ep[i].dieptsiz;
-        bench->cell[AMP_BENCH_PSCAN_WIN + 13U + 3U * i] = DWC2_REG->in_ep[i].diepint;
+    /* The scheduler's own view of the wedged thread. cache is who the next
+     * swap runs; head is the real ready-queue front. flags: bit0 the RPC
+     * thread is genuinely linked in the runq, bit1 cache==rpc, bit2 head==rpc.
+     * head==rpc but cache!=rpc => a stale cache skipped the swap; rpc linked
+     * but neither => the reschedule that should have picked it never fired;
+     * rpc not linked despite the QUEUED bit => the enqueue is inconsistent. */
+    sys_dlist_t *const runq = &_kernel.ready_q.runq;
+    struct k_thread *const cache = _kernel.ready_q.cache;
+    struct k_thread *head = NULL;
+    sys_dnode_t *n = runq->head;
+    unsigned runq_len = 0;
+    unsigned flags = 0;
+
+    while (n != (sys_dnode_t *)runq && runq_len < 64U) {
+        struct k_thread *t = CONTAINER_OF(n, struct k_thread, base.qnode_dlist);
+
+        runq_len++;
+        if (t == stall_rpc_obj) {
+            flags |= BIT(0);
+        }
+        if (head == NULL) {
+            head = t;
+        }
+        n = n->next;
     }
+
+    if (cache == stall_rpc_obj) {
+        flags |= BIT(1);
+    }
+    if (head == stall_rpc_obj) {
+        flags |= BIT(2);
+    }
+
+    bench->cell[AMP_BENCH_PSCAN_WIN + 8U] = (uint32_t)(uintptr_t)cache;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 9U] = (uint32_t)(uintptr_t)head;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 12U] = runq_len;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 13U] = flags;
+
+    /* The 6-name probe above has a blind spot: threads it does not name (the
+     * LED workers, the ui_link log relay, ESP-IDF tasks) are invisible, and a
+     * preempted spinner reads state 0 — indistinguishable from idle. Capture
+     * who the timer ISR actually interrupted, and how many threads sit in a run
+     * queue, to tell a hidden starver from a scheduler that will not dispatch a
+     * thread it has already marked queued. */
+    const struct k_thread *const cur = k_current_get();
+    const char *const cur_name = k_thread_name_get((k_tid_t)cur);
+    uint32_t cur_word = ((uint32_t)cur->base.thread_state << 24) |
+                        ((uint32_t)(uint8_t)cur->base.prio << 16);
+
+    if (cur_name != NULL) {
+        cur_word |= ((uint32_t)(uint8_t)cur_name[0] << 8) | (uint8_t)cur_name[1];
+    }
+
+    bench->cell[AMP_BENCH_PSCAN_WIN + 14U] = cur_word;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 15U] = (uint32_t)(uintptr_t)cur;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 16U] = stall_total;
+    bench->cell[AMP_BENCH_PSCAN_WIN + 17U] = stall_queued;
+
+    /* Where the RPC thread itself is: a frozen beat with a stage says it is
+     * stuck inside that phase; an advancing beat says it is spinning. */
+    extern volatile uint32_t zmk_rpc_wit_beat;
+    extern volatile uint32_t zmk_rpc_wit_stage;
+    extern volatile uint32_t zmk_rpc_wit_len;
+    extern volatile uint32_t zmk_rpc_wit_framing;
+
+    bench->cell[AMP_BENCH_PSCAN_WIN + 18U] =
+        (zmk_rpc_wit_beat << 8) | (zmk_rpc_wit_stage & 0xffU);
+    bench->cell[AMP_BENCH_PSCAN_WIN + 19U] =
+        (zmk_rpc_wit_framing << 16) | (zmk_rpc_wit_len & 0xffffU);
 
     k_panic();
 }
