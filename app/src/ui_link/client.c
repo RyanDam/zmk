@@ -182,9 +182,18 @@ void zmk_ui_client_boot(void) {
 
 static void client_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
     switch (type) {
-    case UI_T_U_READY:
+    case UI_T_U_READY: {
+        /* The server answers with ONE u32: word 0 is its bus version. */
+        uint32_t peer_bus = len >= sizeof(uint32_t) ? ((const uint32_t *)payload)[0] : 0U;
+
+        if (peer_bus != UI_BUS_VERSION) {
+            LOG_ERR("ui_link: bus version mismatch (server v%u, this image v%u) - state sync "
+                    "may be wrong",
+                    peer_bus, UI_BUS_VERSION);
+        }
+
         if (!server_online) {
-            LOG_INF("ui_link: UI server online (bus v%u)", len >= 2 ? payload[1] : 0);
+            LOG_INF("ui_link: UI server online (bus v%u)", peer_bus);
         } else {
             LOG_INF("ui_link: UI server re-sync request");
         }
@@ -192,6 +201,7 @@ static void client_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
         last_pong_ms = k_uptime_get();
         zmk_ui_state_client_resync(true);
         break;
+    }
     case UI_T_U_PONG:
         if (!server_online) {
             LOG_INF("ui_link: UI server online");

@@ -497,6 +497,17 @@ const char *zmk_ui_state_client_active_asset(void) {
  * ------------------------------------------------------------------- */
 #if IS_ENABLED(CONFIG_ZMK_ASSETS)
 static void publish_assets(void) {
+#if IS_ENABLED(CONFIG_ZMK_ASSETS_XIP_HOST)
+    /* The peer must not read the aperture before this core has it mapped: a
+     * changed-note that arrives earlier makes it mark an unmapped window
+     * live. The install raises this event once after verification, and a
+     * note lost before the transport is up is healed by the resync that
+     * follows the peer's READY.
+     */
+    if (!zmk_assets_xip_installed(NULL, NULL, NULL)) {
+        return;
+    }
+#endif
     uint8_t gen = (uint8_t)zmk_assets_generation();
 
     ui_send(UI_T_D_ASSETS_CHANGED, &gen, sizeof(gen));

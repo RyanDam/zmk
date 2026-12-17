@@ -17,6 +17,38 @@
 
 #include "protocol.h"
 
+/* Which tunneled requests persist state on the UI core and must be gated
+ * against the host's lock state before they are forwarded. The host gates
+ * with this (rpc_tunnel.c); the UI image checks its handler table's SECURED
+ * registrations against it at boot (ui_rpc_server.c), so drift fails loudly
+ * instead of exposing a persisting handler on a locked device. Keep in step
+ * with the ZMK_STUDIO_RPC_HANDLER_SECURED registrations in
+ * src/studio/{screen,theme,assets}_subsystem.c.
+ */
+static inline bool ui_tunnel_request_secured(uint8_t subsystem, uint8_t choice) {
+    if (subsystem == zmk_studio_Request_screen_tag) {
+        return choice == zmk_screen_Request_set_display_config_tag ||
+               choice == zmk_screen_Request_set_clock_config_tag;
+    }
+    if (subsystem == zmk_studio_Request_theme_tag) {
+        return choice == zmk_theme_Request_set_theme_tag;
+    }
+    return subsystem == zmk_studio_Request_assets_tag &&
+           (choice == zmk_assets_Request_activate_asset_tag ||
+            choice == zmk_assets_Request_set_background_tag);
+}
+
+/* The assets choices the tunnel forwards (the anim face; the store itself
+ * stays on the host). The UI image's boot-time gate check needs this: the
+ * SECURED store handlers it also registers (delete_asset) are legitimately
+ * not on the gate list, because they are never forwarded.
+ */
+static inline bool ui_tunnel_assets_forwarded(uint8_t choice) {
+    return choice == zmk_assets_Request_activate_asset_tag ||
+           choice == zmk_assets_Request_get_background_tag ||
+           choice == zmk_assets_Request_set_background_tag;
+}
+
 bool zmk_ui_link_rpc_tunnel_handle(const zmk_studio_Request *req);
 void zmk_ui_link_rpc_tunnel_rx(const uint8_t *payload, uint16_t len);
 

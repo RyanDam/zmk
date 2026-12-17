@@ -11,8 +11,9 @@
  *
  * What stays on this core:
  *  - Locking. The peer's handler table records security exactly like a
- *    local build would, but the lock STATE lives here, so the gate is
- *    re-stated below and must track the registrations in
+ *    local build would, but the lock STATE lives here, so the gate list
+ *    lives in rpc_tunnel.h (shared with the UI image's boot check) and
+ *    must track the registrations in
  *    src/studio/{screen,theme}_subsystem.c.
  *  - The wall clock. The peer's clock is a mirror of this core's, so `set_time`
  *    is answered here: the epoch is mirrored into settings (the peer has no
@@ -105,6 +106,10 @@ static bool reply_request_id(const uint8_t *p, uint16_t len, uint32_t *id) {
     while (i < len) {
         uint8_t b = p[i++];
 
+        if (shift >= 32U) {
+            return false; /* overlong varint: not a uint32 request_id we may match */
+        }
+
         v |= (uint32_t)(b & 0x7fU) << shift;
 
         if ((b & 0x80U) == 0) {
@@ -179,21 +184,6 @@ static bool is_tunnelled(uint8_t subsystem, uint8_t choice) {
     }
 }
 
-/* Mirrors the SECURED registrations beside the handlers themselves;
- * anything that persists settings on the peer is gated here. */
-static bool tunnel_request_secured(uint8_t subsystem, uint8_t choice) {
-    if (subsystem == zmk_studio_Request_screen_tag) {
-        return choice == zmk_screen_Request_set_display_config_tag ||
-               choice == zmk_screen_Request_set_clock_config_tag;
-    }
-    if (subsystem == zmk_studio_Request_theme_tag) {
-        return choice == zmk_theme_Request_set_theme_tag;
-    }
-    return subsystem == zmk_studio_Request_assets_tag &&
-           (choice == zmk_assets_Request_activate_asset_tag ||
-            choice == zmk_assets_Request_set_background_tag);
-}
-
 /* A response built here has to carry the id of the request it answers: the RPC
  * core only stamps the id onto a handler's *return* value, so anything sent from
  * inside the handler would otherwise reach the client with id 0 and be dropped as
@@ -257,7 +247,7 @@ bool zmk_ui_link_rpc_tunnel_handle(const zmk_studio_Request *req) {
         return false;
     }
 
-    if (tunnel_request_secured(subsystem, choice) &&
+    if (ui_tunnel_request_secured(subsystem, choice) &&
         zmk_studio_core_get_lock_state() != ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
         tunnel_answer_error(req, zmk_meta_ErrorConditions_UNLOCK_REQUIRED);
         return true;

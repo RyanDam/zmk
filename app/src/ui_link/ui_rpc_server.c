@@ -92,37 +92,46 @@ static void send_local_error(zmk_meta_ErrorConditions code) {
     send_frame(&resp);
 }
 
+/* Decode state must not live on the workqueue stack: the Request union
+ * carries a 1 KiB upload buffer (1556 B measured) and the Response is 528 B.
+ * One caller (the rx work item) touches these, so statics are safe.
+ */
+static zmk_studio_Request req_pool;
+static zmk_studio_Response resp_pool;
+
 void zmk_ui_link_rpc_server_rx(const uint8_t *payload, uint16_t len) {
-    zmk_studio_Request req = zmk_studio_Request_init_zero;
+    zmk_studio_Request *const req = &req_pool;
+    zmk_studio_Response *const reply = &resp_pool;
+
+    *req = (zmk_studio_Request)zmk_studio_Request_init_zero;
     pb_istream_t stream = pb_istream_from_buffer(payload, len);
 
-    if (!pb_decode(&stream, &zmk_studio_Request_msg, &req)) {
+    if (!pb_decode(&stream, &zmk_studio_Request_msg, req)) {
         LOG_WRN("tunnel server: request decode failed");
         send_local_error(zmk_meta_ErrorConditions_MSG_DECODE_FAILED);
         return;
     }
 
-    struct zmk_rpc_subsystem *sub = find_subsystem_for_choice(req.which_subsystem);
+    struct zmk_rpc_subsystem *sub = find_subsystem_for_choice(req->which_subsystem);
 
     if (!sub) {
-        LOG_WRN("tunnel server: subsystem %d is not served here", (int)req.which_subsystem);
-        zmk_studio_Response resp = ZMK_RPC_RESPONSE(meta, simple_error,
-                                                    zmk_meta_ErrorConditions_RPC_NOT_FOUND);
-        resp.type.request_response.request_id = req.request_id;
-        send_frame(&resp);
+        LOG_WRN("tunnel server: subsystem %d is not served here", (int)req->which_subsystem);
+        *reply = ZMK_RPC_RESPONSE(meta, simple_error, zmk_meta_ErrorConditions_RPC_NOT_FOUND);
+        reply->type.request_response.request_id = req->request_id;
+        send_frame(reply);
         return;
     }
 
-    zmk_studio_Response reply = sub->func(sub, &req);
+    *reply = sub->func(sub, req);
 
     /* Mirror rpc.c handle_request: the caller stamps the id, the subsystem
      * handlers never do. Studio clients correlate on it, so the reply must
      * carry the request's id or the client drops it as stale. */
-    if (reply.which_type == zmk_studio_Response_request_response_tag) {
-        reply.type.request_response.request_id = req.request_id;
+    if (reply->which_type == zmk_studio_Response_request_response_tag) {
+        reply->type.request_response.request_id = req->request_id;
     }
 
-    int err = send_frame(&reply);
+    int err = send_frame(reply);
 
     if (err < 0) {
         LOG_WRN("tunnel server: reply send failed (%d)", err);
@@ -172,6 +181,23 @@ static int ui_rpc_server_init(void) {
 
         __ASSERT(sub != NULL, "RPC handler for unknown subsystem choice %d",
                  handler->subsystem_choice);
+
+        /* A SECURED handler the tunnel forwards but the gate list misses would
+         * be reachable from any Studio client while the device is locked: the
+         * host cannot compile our table, so fail here instead. Assets forwards
+         * only its anim-face choices — the SECURED store handlers registered
+         * here (delete_asset) are legitimately not gated.
+         */
+        bool tunneled = handler->subsystem_choice == zmk_studio_Request_screen_tag ||
+                        handler->subsystem_choice == zmk_studio_Request_theme_tag ||
+                        (handler->subsystem_choice == zmk_studio_Request_assets_tag &&
+                         ui_tunnel_assets_forwarded(handler->request_choice));
+
+        if (handler->security == ZMK_STUDIO_RPC_HANDLER_SECURED && tunneled) {
+            __ASSERT(ui_tunnel_request_secured(handler->subsystem_choice, handler->request_choice),
+                     "SECURED tunneled handler (%d,%d) is missing from the tunnel gate list",
+                     handler->subsystem_choice, handler->request_choice);
+        }
 
         if (prev_choice < 0) {
             sub->handlers_start_index = i;

@@ -50,9 +50,20 @@ static void server_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
         client_online = true;
         break;
     case UI_T_D_READY: {
-        const uint32_t *v = (const uint32_t *)payload;
+        /* Client payload is {bus version, zephyr version} as two u32s. The
+         * images flash independently, so a version skew is operational
+         * reality: log it loudly rather than block the handshake.
+         */
+        uint32_t peer_bus = len >= sizeof(uint32_t) ? ((const uint32_t *)payload)[0] : 0U;
+        uint32_t peer_zephyr = len >= 2 * sizeof(uint32_t) ? ((const uint32_t *)payload)[1] : 0U;
 
-        LOG_INF("ui_link: client ready (bus v%u, zephyr v%u)", v[0], v[1]);
+        if (peer_bus != UI_BUS_VERSION) {
+            LOG_ERR("ui_link: bus version mismatch (client v%u, this image v%u) - state sync "
+                    "may be wrong",
+                    peer_bus, UI_BUS_VERSION);
+        }
+
+        LOG_INF("ui_link: client ready (bus v%u, zephyr v%u)", peer_bus, peer_zephyr);
         client_online = true;
 
         /* The client re-announces after booting or restarting alone: re-arm the
