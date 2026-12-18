@@ -129,6 +129,42 @@ function crc32(buf) {
 
 const UPLOAD_CHUNK = 1024; // firmware assets.options max_size for data chunks
 
+/* a15 selftest payload: the c14 upload gate structurally validates GIFs
+ * (header, block walk, trailer-last — gif_validate.c), so the probe must be
+ * a decodable gif, not just carry a good CRC. This is a real 64x64 solid
+ * gif padded to exactly @p target bytes with a comment extension (0x21 0xFE)
+ * before the trailer: the validator and the decoder both skip comment
+ * sub-blocks, so the padding is invisible to them. */
+const PROBE_GIF_B64 =
+  "R0lGODlhQABAAIEAAP8A/wAAAAAAAAAAACwAAAAAQABAAEAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7";
+
+function makeProbeGif(target) {
+  const base = Buffer.from(PROBE_GIF_B64, "base64");
+  const body = base.subarray(0, base.length - 1); // drop the trailer
+  // total = body + 0x21 0xFE + L payload + ceil(L/255) length bytes + terminator + trailer
+  for (let l = 0; l < target; l++) {
+    const chunks = l ? Math.ceil(l / 255) : 0;
+    if (body.length + 2 + l + chunks + 1 + 1 === target) {
+      const out = Buffer.alloc(target); // comment payload is zero-filled
+      body.copy(out, 0);
+      let p = body.length;
+      out[p++] = 0x21;
+      out[p++] = 0xfe;
+      let i = 0;
+      while (i < l) {
+        const n = Math.min(255, l - i);
+        out[p++] = n;
+        p += n; // data bytes stay zero
+        i += n;
+      }
+      out[p++] = 0x00; // block terminator
+      out[p++] = 0x3b; // trailer, final byte
+      return out;
+    }
+  }
+  throw new Error(`cannot pad probe gif to ${target} B`);
+}
+
 /**
  * a15 chunked upload: begin -> data* -> end, lockstep (the RPC layer is
  * one-in-flight), progress from the device's upload_progress
@@ -1209,8 +1245,7 @@ const cmds = {
         const before = (
           await rpc(await rpcClient.call("assets", "listAssets", true))
         ).listAssets;
-        const data = Buffer.alloc(64 * 1024);
-        for (let i = 0; i < data.length; i++) data[i] = (i * 37 + 11) & 0xff;
+        const data = makeProbeGif(64 * 1024);
         const tmp = "/tmp/a15-selftest-probe.gif";
         (await import("node:fs")).writeFileSync(tmp, data);
         const r = await uploadAsset(
@@ -1235,7 +1270,7 @@ const cmds = {
           await rpcClient.call("assets", "activateAsset", { name: "a15probe" })
         );
         console.log(
-          `    (owner check: background swaps to the flat 64 KiB pattern, no artifacts)`
+          `    (owner check: background swaps to the probe gif — solid 64x64, no artifacts)`
         );
       }
     );
