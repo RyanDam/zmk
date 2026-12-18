@@ -34,12 +34,6 @@ enum zmk_rpc_tx_counter {
 
 volatile uint32_t zmk_rpc_tx_cnt[8];
 
-#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
-/* Defined in rpc.c; committed here so the stall sentinel can tell a wedge where
- * the bytes stopped: short of the sent payload means they never reached the ring. */
-extern volatile uint32_t zmk_rpc_wit_rxbytes;
-#endif
-
 #if IS_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN)
 /* The drain must not depend on the driver's next TX-ready edge: an enable
  * landing while the IRQ-callback work still runs is dropped (k_work will not
@@ -158,9 +152,6 @@ static void serial_cb(const struct device *dev, void *user_data) {
             }
         } while (last_read && last_read == len);
 
-#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
-        zmk_rpc_wit_rxbytes += total_read;
-#endif
         LOG_DBG("UART RPC transport: RX %u byte(s) on %s", total_read, uart_dev->name);
         zmk_rpc_rx_notify();
     }

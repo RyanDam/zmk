@@ -35,16 +35,10 @@
 
 #include "styles.h"
 #include "ui_helpers.h"
-#include "debug_layout.h"
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #include <zmk/settings_blob.h>
-
-#if IS_ENABLED(CONFIG_AXS15231B_TOUCH) && IS_ENABLED(CONFIG_ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH)
-/* Only the debug overlay reads the controller's watchdog counters. */
-#include <zmk/axs15231b_recovery.h>
-#endif
 
 #define MAX_SCREENS CONFIG_ZMK_DISPLAY_SCREEN_MGR_MAX_SCREENS
 
@@ -207,153 +201,10 @@ static void dots_show_and_hint(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Bench overlay: on-glass touch readout                               */
+/* Touch readout stubs                                                  */
 /* ------------------------------------------------------------------ */
-/* Behind CONFIG_ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH: it paints over every page and
- * adds a page to the swipe order. The stubs at the end of the block keep the
- * call sites in page_get(), nav_apply() and mgr_touch_cb() readable either way. */
-
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH)
-
-static atomic_t dbg_events;
-static atomic_t dbg_swipes;
-static atomic_t dbg_pressed;
-static atomic_t dbg_x;
-static atomic_t dbg_y;
-static char dbg_verdict[48] = "-";
-#if IS_ENABLED(CONFIG_AXS15231B_TOUCH)
-static lv_obj_t *dbg_big;
-static lv_obj_t *dbg_dot;
-#endif
-
-/* One label per page, refreshed in one pass (A06). */
-#define DBG_LABELS_MAX 8
-static lv_obj_t *dbg_labels[DBG_LABELS_MAX];
-
-static void dbg_refresh_fn(struct k_work *work);
-K_WORK_DEFINE(dbg_overlay_work, dbg_refresh_fn);
-
-/* What the swipe math decided is the whole point of the overlay. */
-#define DBG_VERDICT(...) snprintk(dbg_verdict, sizeof(dbg_verdict), __VA_ARGS__)
-#define DBG_SWIPE() atomic_inc(&dbg_swipes)
-
-static void dbg_overlay_on_delete(lv_event_t *e) {
-    lv_obj_t *obj = lv_event_get_target(e);
-
-    for (int i = 0; i < DBG_LABELS_MAX; i++) {
-        if (dbg_labels[i] == obj) {
-            dbg_labels[i] = NULL;
-            return;
-        }
-    }
-}
-
-static void touch_dbg_overlay_create(lv_obj_t *parent) {
-    for (int i = 0; i < DBG_LABELS_MAX; i++) {
-        if (dbg_labels[i] == NULL) {
-            dbg_labels[i] = lv_label_create(parent);
-            lv_obj_add_event_cb(dbg_labels[i], dbg_overlay_on_delete, LV_EVENT_DELETE, NULL);
-            lv_obj_set_style_text_font(dbg_labels[i], LV_FONT_DEFAULT, 0);
-            lv_obj_set_style_text_color(dbg_labels[i], lv_color_hex(0xFFFFFF), 0);
-            lv_obj_set_style_bg_color(dbg_labels[i], lv_color_hex(0x000000), 0);
-            lv_obj_set_style_bg_opa(dbg_labels[i], LV_OPA_60, 0);
-            lv_obj_set_style_pad_all(dbg_labels[i], 3, 0);
-            lv_obj_align(dbg_labels[i], LV_ALIGN_TOP_LEFT, 4, 4);
-            lv_label_set_text(dbg_labels[i], "touch dbg");
-            break;
-        }
-    }
-}
-
-static void dbg_refresh_fn(struct k_work *work) {
-    char buf[176];
-
-    ARG_UNUSED(work);
-    snprintk(buf, sizeof(buf), "ev%u sw%u [%s] %d,%d\n%s", (unsigned int)atomic_get(&dbg_events),
-             (unsigned int)atomic_get(&dbg_swipes), atomic_get(&dbg_pressed) ? "TOUCHED" : "idle",
-             (int)atomic_get(&dbg_x), (int)atomic_get(&dbg_y), dbg_verdict);
-    for (int i = 0; i < DBG_LABELS_MAX; i++) {
-        if (dbg_labels[i] != NULL) {
-            lv_label_set_text(dbg_labels[i], buf);
-        }
-    }
-
-#if IS_ENABLED(CONFIG_AXS15231B_TOUCH)
-    if (dbg_big != NULL) {
-        bool frozen;
-        unsigned int same, stale, rec;
-        uint8_t fr[8];
-        int x = (int)atomic_get(&dbg_x), y = (int)atomic_get(&dbg_y);
-
-        zmk_axs15231b_touch_status(&frozen, &same, &stale, &rec, fr);
-        snprintk(buf, sizeof(buf),
-                 "%s  ev%u sw%u\nstate: %s  at %d , %d\nverdict: %s\nwd %s same%u stale%u rec%u\n"
-                 "%02x %02x %02x %02x %02x %02x %02x %02x",
-                 frozen ? "CONTROLLER FROZEN" : "controller ok",
-                 (unsigned int)atomic_get(&dbg_events), (unsigned int)atomic_get(&dbg_swipes),
-                 atomic_get(&dbg_pressed) ? "TOUCHED" : "idle", x, y, dbg_verdict,
-                 frozen ? "FRZ" : "ok", same, stale, rec, fr[0], fr[1], fr[2], fr[3], fr[4], fr[5],
-                 fr[6], fr[7]);
-        lv_label_set_text(dbg_big, buf);
-        /* dbg_x/dbg_y are RAW panel coords; the dot plots the logical page. */
-        int dx = x, dy = y;
-
-        zmk_ui_touch_to_logical(&dx, &dy);
-        lv_obj_set_pos(dbg_dot, dx - 8, dy - 8);
-    }
-#endif
-}
-
-#if IS_ENABLED(CONFIG_AXS15231B_TOUCH)
-static lv_obj_t *dbg_page_create(lv_obj_t *parent) {
-    dbg_big = lv_label_create(parent);
-    lv_obj_add_style(dbg_big, zmk_display_style(ZMK_STYLE_TEXT_TITLE), 0);
-    lv_obj_align(dbg_big, LV_ALIGN_TOP_MID, 0, ZMK_GRID_MARGIN);
-    lv_label_set_text(dbg_big, "touch debug\nwaiting…");
-
-    dbg_dot = lv_obj_create(parent);
-    lv_obj_remove_style_all(dbg_dot);
-    lv_obj_set_size(dbg_dot, 16, 16);
-    lv_obj_set_style_radius(dbg_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(dbg_dot, lv_color_hex(0xFF4040), 0);
-    lv_obj_set_style_bg_opa(dbg_dot, LV_OPA_COVER, 0);
-
-    lv_obj_t *hint = lv_label_create(parent);
-    lv_obj_add_style(hint, zmk_display_style(ZMK_STYLE_TEXT_CAPTION), 0);
-    lv_label_set_text(hint, "red dot follows touch (text shows raw x,y)");
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -ZMK_GRID_MARGIN * 4);
-    return NULL;
-}
-
-ZMK_DISPLAY_DEFINE_SCREEN(touchdbg, "dbg", dbg_page_create, 900);
-#endif
-
-/* Re-print every page's chip after a page change. */
-static void touch_dbg_refresh(void) {
-    k_work_submit_to_queue(zmk_display_work_q(), &dbg_overlay_work);
-}
-
-/* Raw-stream tap: position, press state, refresh every 5th event so the
- * readout adds no bus chatter. */
-static void touch_dbg_event(struct input_event *evt) {
-    atomic_inc(&dbg_events);
-    if (evt->type == INPUT_EV_ABS) {
-        if (evt->code == INPUT_ABS_X) {
-            atomic_set(&dbg_x, evt->value);
-        } else if (evt->code == INPUT_ABS_Y) {
-            atomic_set(&dbg_y, evt->value);
-        }
-    } else if (evt->type == INPUT_EV_KEY && evt->code == INPUT_BTN_TOUCH) {
-        atomic_set(&dbg_pressed, evt->value);
-    }
-    if ((unsigned int)atomic_get(&dbg_events) % 5 == 0) {
-        touch_dbg_refresh();
-    }
-}
-
-#else /* !CONFIG_ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH */
-
-/* The overlay is compiled out, and the verdict strings and counters with it. */
+/* No on-glass touch readout ships; the stubs keep the call sites in
+ * page_get(), nav_apply() and mgr_touch_cb() readable. */
 #define DBG_VERDICT(...)                                                                           \
     do {                                                                                           \
     } while (0)
@@ -364,8 +215,6 @@ static void touch_dbg_event(struct input_event *evt) {
 static inline void touch_dbg_overlay_create(lv_obj_t *parent) { ARG_UNUSED(parent); }
 static inline void touch_dbg_refresh(void) {}
 static inline void touch_dbg_event(struct input_event *evt) { ARG_UNUSED(evt); }
-
-#endif /* CONFIG_ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH */
 
 static lv_obj_t *page_get(int index) {
     struct page *page = &pages[index];
@@ -381,7 +230,6 @@ static lv_obj_t *page_get(int index) {
             build_dots(page, index);
         }
         touch_dbg_overlay_create(page->obj);
-        zmk_display_debug_layout_watch(page->obj);
     } else if (registry_count > 1 && page->dots[0] != NULL) {
         restyle_dots(index);
     }
@@ -926,7 +774,6 @@ int zmk_display_screen_mgr_init(void) {
     if (CONFIG_ZMK_DISPLAY_BOOT_SPLASH_MS > 0) {
         splash_page = zmk_display_boot_screen_create();
         touch_dbg_overlay_create(splash_page); /* TEMP debug overlay (A06) */
-        zmk_display_debug_layout_watch(splash_page);
         splash_home_idx = home_idx;
         /* nav_apply() loads home and frees the splash when it expires. */
         lv_screen_load(splash_page);

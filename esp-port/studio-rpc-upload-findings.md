@@ -10,12 +10,6 @@ Coban Tab 1a bench. Backlog items:
 frame loss — the chunk-loss story below is c08 in its upload shape), and
 [`c14`](../../backlogs/c14-gif-upload-precheck.md) (the black-gif gate).
 
-**State:** production build verified fast end to end (2026-12-12): trivial RPC
-call avg 7.3 ms, 256 KiB upload committed in 3.5 s, full-size 403 KiB gif
-committed at 61.9 KiB/s with zero stalls. The residual chunk loss on full-rate
-uploads is the **macOS host throttle** (c08), not a device fault — clients must
-retry and reattach; there is no device-side fix.
-
 ## Logging is the RPC hot path (c11 root cause)
 
 The product build shipped `CONFIG_LOG_MODE_IMMEDIATE=y` with
@@ -71,7 +65,6 @@ change by A/B with `CONFIG_LOG=n`, never by reading the code.
 | full-size `ghibli3.gif` (403,284 B) | ~8 min | **committed=true, 61.9 KiB/s, 0 stalls** |
 
 c11 acceptance (sustained ≥ 20 KiB/s, slow ≈ 0) is met with margin.
-
 ## Chunk loss is the host throttle (c08), not the device
 
 At full rate (which the c11 fix made possible for the first time), uploads
@@ -80,8 +73,8 @@ commits with `accepted = N×1024` exactly — the device never received that
 chunk — while the device stays perfectly healthy (a trivial call answers in
 ~7 ms *during* the stall).
 
-- **Device innocence was proven, not assumed** (c07 instruments, retained
-  behind the bench Kconfig): during a stall the RX-bytes witness
+- **Device innocence was proven, not assumed** (c07 instruments, since
+  removed — git history): during a stall the RX-bytes witness
   (`zmk_rpc_wit_rxbytes`, committed by the transport's serial callback) is
   frozen *short of the sent payload* — the bytes never reach the endpoint —
   and telemetry on the same endpoint pair answers in ~13 ms. The frame never
@@ -149,48 +142,33 @@ from flash and starving the RPC thread, so the link *looked* wedged.
    the optimized bytes are the ones the device will see).
 
 **Verification (2026-12-13, production build flashed and benched):**
-standalone C harness 12/12 (valid, 480×320, bad header, zero dims, too wide/
-tall, truncated, trailing data, frame-outside-canvas, missing trailer, GIF87a);
-CobanConnect 437/437 including 14 validator cases and the component
-post-optimization check; real-gif spot check — 60×80 and 478×271 gifs pass, a
-796×480 gif is rejected as too wide (correct: AnimatedGIF would too). On
-device, over the Studio RPC harness: a 600×100 gif → `committed=false
-error="gif too wide (max 480)"`; a corrupt header → `"not a gif (bad header)"`;
-a truncated gif → `"gif truncated"`; a valid 60×80 gif → `committed=true` and
-listed. Free space unchanged by the refusals (commit-last holds); the test
-asset was deleted and the store returned to its prior state.
+standalone C harness 12/12 across the reject classes; CobanConnect 437/437;
+on device over the Studio RPC harness, a too-wide gif → `committed=false
+error="gif too wide (max 480)"`, a corrupt header → `"not a gif (bad header)"`,
+a truncated gif → `"gif truncated"`, a valid gif → `committed=true`. Free
+space unchanged by the refusals (commit-last holds).
 
 ## The 2026-12-13 "device unresponsive" incident was client-side, not firmware
 
-The Tab appeared dead to CobanConnect for an afternoon (every RPC timing out,
-replug and reconnect useless, device needed a dongle reset). The device was
-provably healthy the whole time: the bench harness answered every call the
-moment the browser released the port, and the device RPC thread never wedged
-(product build, `CONFIG_ZMK_UI_REMOTE` unset, so the AMP tunnel wedge of
-[`c13`](../../backlogs/c13-amp-host-tunnel-call-wedges-rpc.md) does not apply).
+The device was provably healthy the whole time (the bench harness answered
+every call the moment the browser released the port; the product build has
+`CONFIG_ZMK_UI_REMOTE` unset, so the AMP tunnel wedge of
+[`c13`](../../backlogs/c13-amp-host-tunnel-call-wedges-rpc.md) does not
+apply). The black hole was in the CobanConnect client: a module-global mutex
+plus one-reader-per-call stranded every later call behind a single lost or
+delayed reply, the framing decoder errored the whole response stream on one
+partially lost frame (this link loses frames intermittently — c08), and the
+disconnect cleanup self-locked the WebSerial streams. Fixed client-side
+(per-connection response dispatch, framing resync, no self-locking cleanup).
 
-The black hole was in the client: the ts-client's module-global mutex plus
-one-reader-per-call stranded every later call behind a single lost or delayed
-reply, the framing decoder errored the whole response stream on one partially
-lost frame (this link loses frames intermittently — c08), and the disconnect
-cleanup self-locked the WebSerial streams. Fixed in CobanConnect
-(`backlogs/c01-rpc-blackhole-per-connection-dispatch.md` there): per-connection
-response dispatch, framing resync, no self-locking cleanup. Fault-injection
-simulation lives in CobanConnect
-`frontend/src/app/protocols/rpc-link-faults.test.ts`.
+**Rule for future benching:** when the app says "device unresponsive", open
+the port with the harness first — the harness answering while the app times
+out means the fault is client-side, and the device does not need a reboot.
 
-**Rule for future benching:** when the app says "device unresponsive", open the
-port with the harness first — the harness answering while the app times out
-means the fault is client-side, and the device does not need a reboot.
+## Bench instruments (removed in the 2026-12 cleanup)
 
-## Bench instruments (retained, bench-gated, off in production)
-
-- **c10 stall sentinel** (`CONFIG_ZMK_ASSET_BENCH_STALLWDT`): 8 s of frozen
-  accepted/frame counters latches thread-state maps, run-queue position,
-  RPC-phase witnesses (`zmk_rpc_wit_beat/stage/len/framing` in `rpc.c`) and
-  the RX-bytes witness into crumb shared memory; `a15-crumb-dump.mjs` drains
-  it on the next boot. This is what proved device innocence above.
-- `CONFIG_ZMK_ASSET_STORE_BENCH` counters and the crash recorder
-  (`sta/stb/stc/std/ste` lines) remain for the c10 wedge hunt.
-- Production builds carry none of this: `CONFIG_ZMK_ASSET_STORE_BENCH=n`, and
-  the witnesses compile to nothing.
+The hunt instruments — the c10 stall sentinel (`CONFIG_ZMK_ASSET_BENCH_STALLWDT`
++ the `zmk_rpc_wit_*` RPC witnesses), the `storechurn` driver
+(`CONFIG_ZMK_ASSET_STORE_BENCH`) and its crash recorder — were bench-gated,
+never in production builds, and are removed from the tree; git history keeps
+them. They are what proved the device innocent in the c08/c10 stories above.

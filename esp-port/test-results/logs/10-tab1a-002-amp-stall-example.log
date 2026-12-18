@@ -1,33 +1,0 @@
-  ✔ device: Coban Tab 1A
-  lock: 1
-  ✔ core.getDeviceInfo (transport alive)
-  ✔ no locking on this build — SECURED calls already reachable
-  ✔ core.lock (SECURED handlers reachable)
-  ✔ screen list + navigate + screen_changed event
-    (owner check: the clock page shows the synced state)
-  ✔ set_time -> clock shows synced
-    (owner check: accent recolors live, then restores)
-  ✔ theme get/set/restore + theme_changed event
-    (owner check: duty drops to 40% then restores; the dim rung never exceeds the active one)
-  ✔ display config get/partial set/restore + display_config_changed
-    (owner check: "09:15" + "PM" beside it, then "5 Dec 2026" above the hero)
-  ✔ clock config 12h + AM/PM + date format, bad id rejected
-    (owner check on the stats page: layout flips back/forth, CPU "42%" bar lands)
-  ✔ stats config round-trip + data frame -> screen
-    (owner check: pomo page starts + cancels on the tab)
-  ✔ pomo config + start/cancel + state event
-  ✔ assets list + activate (a14 seam still works)
-    (owner check: art hidden then back on every page; the scrim fades in/out)
-  ✔ background art on/off + scrim + background_changed event
-  begin "a15probe" 65536 B crc=d632451a (free 1988 KiB)
-   50%  100%  end: committed=true (13.1 KiB/s over the wire, 65536 B total, free 1924 KiB)
-    (owner check: background swaps to the flat 64 KiB pattern, no artifacts)
-  ✔ a15 upload 64 KiB -> list + generation bump -> activate live
-  begin "a15bad" 8192 B crc=b255c3e8 (free 1924 KiB)
-  ✘ a15 corrupt stream: committed=false, live image survives: timeout waiting for response to #119 (assets.uploadData)
-  ✘ a15 delete makes it real + builtin fallback survives: timeout waiting for response to #121 (assets.deleteAsset)
-  ✘ keymap RPC rebind one position (stock keymap RPC): timeout waiting for response to #122 (keymap.getKeymap)
-  ✘ macros RPC rename a dynamic macro (stock macros RPC): timeout waiting for response to #123 (macros.getMacroList)
-
-selftest: 12/16 passed
-FAIL: 4 step(s) failed

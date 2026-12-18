@@ -5,8 +5,9 @@ workspace tooling) now lives at the **workspace root**: [`../../backlogs/`](../.
 
 This merge happened because product work routinely spans both repos and the old
 repo-local backlog couldn't cover `zmk-config/` or the tooling. All ESP-port
-items and their history were moved unchanged; ESP-port context remains in
-[`../report.md`](../report.md) and [`../implement_plan.md`](../implement_plan.md).
+items and their history were moved unchanged; the ESP-port phase plan and
+investigation report were removed in the 2026-12 cleanup — git history keeps
+them.
 
 Use the helper script from the workspace root:
 

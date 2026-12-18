@@ -5,13 +5,12 @@ six-day bring-up chronicle (hypothesis ledgers, probe history, process notes)
 was compressed into this record; its full text is in git history up to commit
 `2ea31bdd` (`git log --follow -p -- esp-port/axs15231b-bringup-findings.md`).
 
-**Status:** display and touch both work and ship. The production contract that
+Display and touch ship in the product build. The production contract that
 survived the bring-up: one-transaction MSPI frames with the header in the
 command+address phases, the GPIO-matrix inverter for mode 3, GDMA for large
 payloads, `PIXEL_FORMAT_RGB_565X`, RASET skipped in QSPI, RAMWR/RAMWRC chosen
 by row, touch polled over I²C with open-drain pinctrl. Everything the digging
-needed was stripped in the same pass (preserved at commit `cd01099`; see
-`esp-port/bringup/README.md`).
+needed was stripped in the same pass (preserved at commit `cd01099`).
 
 ## Panel and module facts
 
@@ -68,8 +67,8 @@ MSPI controller's 16-bit command and 16-bit address phases (`[opcode][0x00]` +
 CS wavers at the boundary the panel parses the payload *as* a header — the
 symptom catalogue is "commands half-decode (sleeps, never wakes), pixels
 arrive as edge-to-edge snow, every transfer returns 0". This was root cause 1
-of the six-day dark-panel saga; the earlier reading "the address phase never
-made the panel react" was symptom, not property.
+of the dark-panel failure; the earlier reading "the address phase never made
+the panel react" was symptom, not property.
 
 **Root cause 2: mode 3 is a waveform, not a register pair.** Programming the
 S3's `ck_idle_edge`/`ck_out_edge` pair does *not* put a mode-3 waveform on a
@@ -145,15 +144,6 @@ request. Reply decoding: byte 2's top nibble is the event state (0x40 down /
   DTR asserted resets the ESP32-S3 (`rst:0x15 USB_UART_CHIP_RESET`) — every
   capture tool that toggles line states will reboot this board. Runbook
   §Console capture.
-
-## Side issues (historical, all closed)
-
-- `flash_esp32: Flash write error: 261` on `storage` — partition-table work
-  done since (a12 carve fix); c02 re-qualified storage writes on the bench.
-- BLE controller assert `hci_core.c:482` — gone with the current pin; BLE
-  ships in the product build.
-- `CONFIG_SYS_CLOCK_TICKS_PER_SEC=250000` and `CONFIG_ZMK_BLE=n` were
-  bring-up temporaries; both removed in the production cleanup.
 
 ## Pin, patches and the branch
 

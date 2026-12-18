@@ -27,10 +27,6 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/ring_buffer.h>
 #include <zephyr/sys/crc.h>
-#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH) && IS_ENABLED(CONFIG_SOC_ESP32S3)
-#include <zephyr/sys/sys_io.h>
-#include "../ui_link/crumb_shm.h"
-#endif
 
 #include <zmk/assets.h>
 #include <zmk/studio/rpc.h>
@@ -80,26 +76,6 @@ static struct k_sem gc_done;     /* given at the end of every gc run   */
 /* Last commit result; only the uploader queue writes it between takes. */
 static bool commit_ok;
 static char commit_err[48];
-
-#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH) && IS_ENABLED(CONFIG_SOC_ESP32S3)
-/* Publish the in-flight flash op to the RTC-store beacon: `done` stamps the
- * same op with 0x100 set, so a beacon left without it names the op a reset
- * interrupted. The `commit` cell is written last; readers trust the rest
- * only when it holds. */
-static void bench_beacon(uint32_t op, uint32_t addr, uint32_t len) {
-    sys_write32(addr, AMP_FLS_BCN_BASE + 4 * AMP_FLS_BCN_ADDRW);
-    sys_write32(len, AMP_FLS_BCN_BASE + 4 * AMP_FLS_BCN_LEN);
-    sys_write32(session.accepted, AMP_FLS_BCN_BASE + 4 * AMP_FLS_BCN_ACC);
-    sys_write32((uint32_t)k_uptime_get(), AMP_FLS_BCN_BASE + 4 * AMP_FLS_BCN_TICK);
-    sys_write32(op, AMP_FLS_BCN_BASE + 4 * AMP_FLS_BCN_OP);
-    sys_write32(AMP_FLS_BCN_MAGIC, AMP_FLS_BCN_BASE + 4 * AMP_FLS_BCN_COMMIT);
-}
-#define BENCH_OP_ERASE 0
-#define BENCH_OP_WRITE 1
-#define BENCH_OP_DONE 0x100
-#else
-#define bench_beacon(op, addr, len)
-#endif
 
 static struct k_work flush_work;
 static struct k_work gc_work;
@@ -176,14 +152,12 @@ static int erase_to_cover(struct upload_session *s, uint32_t pos, uint32_t len) 
     uint32_t up_to = ROUND_UP(pos + len, DATA_SECTOR);
 
     while (s->erase_next < up_to) {
-        bench_beacon(BENCH_OP_ERASE, s->erase_next, DATA_SECTOR);
         int err = zmk_assets_flash_erase(s->erase_next, DATA_SECTOR);
 
         if (err != 0) {
             LOG_ERR("upload erase @%u failed (err %d)", s->erase_next, err);
             return err;
         }
-        bench_beacon(BENCH_OP_ERASE | BENCH_OP_DONE, s->erase_next, DATA_SECTOR);
         s->erase_next += DATA_SECTOR;
     }
     return 0;
@@ -243,9 +217,7 @@ static void flush_work_fn(struct k_work *work) {
         int err = erase_to_cover(s, s->off + s->wrote, wlen);
 
         if (err == 0) {
-            bench_beacon(BENCH_OP_WRITE, s->off + s->wrote, wlen);
             err = zmk_assets_flash_write(s->off + s->wrote, buf, wlen);
-            bench_beacon(BENCH_OP_WRITE | BENCH_OP_DONE, s->off + s->wrote, wlen);
         }
         if (err != 0) {
             s->aborted = true;
@@ -279,10 +251,8 @@ static void flush_work_fn(struct k_work *work) {
     }
 
     /* CRC from flash catches wire corruption and our own write bugs before
-     * anything references the blob. With NOFLASH (bench A/B against the
-     * cache-suspend window) nothing reaches flash, so there is nothing to
-     * read back: the check is skipped, not passed. */
-    if (!IS_ENABLED(CONFIG_ZMK_ASSET_BENCH_NOFLASH)) {
+     * anything references the blob. */
+    {
         struct zmk_asset_info staged = {
             .offset = s->off, .len = s->size, .kind = s->kind, .fps = s->fps};
         uint32_t crc = 0, left = s->size;
@@ -498,18 +468,14 @@ static void gc_run_inline(void) {
             crc = crc32_ieee_update(crc, buf, chunk);
 
             if (woff >= erased_to) { /* each dest sector erased once */
-                bench_beacon(2, sec, DATA_SECTOR);
                 if (zmk_assets_flash_erase(sec, DATA_SECTOR) != 0) {
                     goto copy_abort;
                 }
-                bench_beacon(2 | BENCH_OP_DONE, sec, DATA_SECTOR);
                 erased_to = sec + DATA_SECTOR;
             }
-            bench_beacon(1, woff, wlen);
             if (zmk_assets_flash_write(woff, buf, wlen) != 0) {
                 goto copy_abort;
             }
-            bench_beacon(1 | BENCH_OP_DONE, woff, wlen);
 
             woff += chunk;
             left -= chunk;
@@ -549,18 +515,10 @@ int zmk_asset_upload_begin(const char *name, uint32_t size, uint32_t crc, uint16
                            uint16_t fps, uint32_t *free_out, const char **err) {
     struct upload_session *s = &session;
     size_t name_len = strnlen(name, ZMK_ASSET_NAME_MAX);
-    const char *breadcrumb = zmk_asset_bench_crumb();
     uint32_t off;
     int r;
 
     *err = NULL;
-    if (breadcrumb != NULL) {
-        /* Bench builds only: refuse once per pending fault record so the host
-         * collects the breadcrumb through a field it already prints.
-         */
-        *err = breadcrumb;
-        return -EIO;
-    }
     k_mutex_lock(&session_lock, K_FOREVER);
     if (s->active || atomic_get(&gc_busy) != 0 || zmk_assets_quiesced()) {
         /* Serialize store mutations: GC destinations can overlap an
@@ -688,39 +646,9 @@ int zmk_asset_upload_data(uint32_t seq, const uint8_t *data, size_t len, uint32_
 
     s->accepted += put; /* RPC thread is the only writer */
     *accepted = s->accepted;
-#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
-    zmk_rpc_diag.upl_data = (uint32_t)(uintptr_t)data;
-    zmk_rpc_diag.upl_len = (uint32_t)len;
-    zmk_rpc_diag.upl_seq = seq;
-    {
-        volatile struct amp_bench *b = (volatile struct amp_bench *)(uintptr_t)AMP_BENCH_BASE;
-
-        b->cell[AMP_BENCH_UPL_BASE] = (uint32_t)(uintptr_t)data;
-        b->cell[AMP_BENCH_UPL_BASE + 1] = (uint32_t)len;
-        b->cell[AMP_BENCH_UPL_BASE + 2] = s->accepted;
-        b->cell[AMP_BENCH_UPL_BASE + 3] = put;
-        b->cell[AMP_BENCH_UPL_BASE + 4] = seq;
-        b->cell[AMP_BENCH_UPL_BASE + 5] =
-            len >= 4 ? *(const volatile uint32_t *)(uintptr_t)data : 0U;
-    }
-#endif
     k_work_submit_to_queue(&upload_wq, &flush_work);
     return 0;
 }
-
-#if IS_ENABLED(CONFIG_ZMK_ASSET_STORE_BENCH)
-void zmk_asset_upload_bench_state(uint32_t *state, uint32_t *accepted, uint32_t *wrote,
-                                  uint32_t *staged, uint32_t *space, int *flush_busy) {
-    const struct upload_session *s = &session;
-
-    *state = (s->active ? 1U : 0U) | (s->got_end ? 2U : 0U) | (s->aborted ? 4U : 0U);
-    *accepted = s->accepted;
-    *wrote = s->wrote;
-    *staged = ring_buf_size_get(&staging);
-    *space = k_sem_count_get(&drain_space);
-    *flush_busy = k_work_busy_get(&flush_work);
-}
-#endif
 
 int zmk_asset_upload_end(uint32_t *free_out, bool *committed, const char **err) {
     struct upload_session *s = &session;

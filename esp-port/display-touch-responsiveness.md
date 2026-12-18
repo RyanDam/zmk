@@ -162,7 +162,7 @@ Two standing facts: a mirrored long axis is invisible to injection that
 inverts the same map (only a real finger catches it — fixed, `479 − phys_y`),
 and the controller streams **phantom ABS/KEY reports with no finger** (402
 phantom `BTN_TOUCH` downs in one untouched boot) — driver-layer filtering is
-open (§6 #6).
+open (a19 backlog).
 
 ## 4. Why it felt unresponsive — the original budget
 
@@ -202,29 +202,6 @@ the display path two ways:
 
 The UI bus itself costs nothing measurable, and feeds the screens; the assets
 seam (host→core-1 images) is the part still open.
-
-## 6. Fix list — status
-
-Done (all details and numbers in §7): 1 per-step instrumentation; 2 partial
-rendering — *into a shadow framebuffer* (the panel ignores RASET, so partial
-flushes cannot shrink the transfer, only the render); 3 leaner PIO feed
-(`patches/0019`, push 70→44 ms — the DMA staging band wasn't needed first);
-5 transition-queue indev; 7 instruments made opt-in (bench machine behind
-`CONFIG_ZMK_TAB1A_APPCPU_BENCH_STAMP`, default n; passive instruments —
-`crash`, `benchpat`, `panelrecover`, frame cells — stay in every bench build).
-
-Open:
-
-| # | change | notes |
-|---|---|---|
-| 4 | **fix APPCPU interrupt delivery** (intc core-id indexing, `appcpu-amp-findings.md` §Peripheral ownership), then re-enable `CONFIG_MSPI_ESP32_INTERRUPT` | flush/push threads sleep instead of spinning; prerequisite for a shipping shape |
-| 6 | **ghost-stream filtering** in the AXS driver (pressure/plausibility; existing freeze/reset logic as anchor) | removes phantom press churn that eats real clicks |
-| 8 | **shipping-architecture decision (WP2)**: core 1 becomes DMA-native, or core 1 renders and a **doorbell** asks core 0 (owner of PSRAM+DMA+IRQ) to flush the PSRAM-slice frame | ~60 ms-class frames either way; mailbox carries a pointer, not pixels |
-
-Honest caveat that held: the PIO/poll/full-refresh shape was *exactly as fast
-as proof-of-concept needed* — 1.4–2.3 fps proved pixels move, not that the
-architecture is slow; the bus's ~60 ms/frame data phase priced the headroom
-§7 spent.
 
 ## 7. The fix, as built and bench-verified
 
@@ -333,7 +310,7 @@ push streams 2/2.
 - The ~410 ms worst indev gap is the **first full-screen render** (cooperative
   LVGL thread, ~30 regions at 25 % VDBs); bounding it means render-chunking
   (area split or a yield hook).
-- Ghost *presses* still reach LVGL (§6 #6); ghost releases are already dropped.
+- Ghost *presses* still reach LVGL (a19 backlog); ghost releases are already dropped.
 - The push is CPU-fed at ~6.5 MB/s of a ~20 MB/s bus; remaining headroom is
   per-piece hardware gaps, and #4 would let the push thread sleep between
   pieces.
@@ -398,43 +375,6 @@ by the panel. Smaller flushes stay fully async (largest widget sits 15× under
 the threshold; taps, pips, dots keep the ≤4.5 ms path). Glass-verified with a
 finger: swipes slide, taps unchanged.
 
-## 8. Reproducing the evidence
-
-```sh
-./build.sh tab1a-amp-shadow && ./flash.sh tab1a-amp --port /dev/cu.usbmodem83101
-# before-state pair:  ./build.sh tab1a-amp-ui   (same bench, full-refresh + sync push)
-# GLASS FIRST: power-cycle, swipe a page by hand (it slides, §7.7),
-# tap a tile (actions flow over the bus, §1), then
-#   benchpat dred    -> solid red (not blue: wire-order 565; not snow: CASET re-arms)
-#   benchpat off     -> bench resumes; only now do the numbers below mean photons
-cd zmk && .venv/bin/python esp-port/bringup/tab1a-usj-bootlog.py -w 2 -t 14 --prime -s "crash" -s "crash"
-```
-
-The default bench image is passive (touch it, don't simulate it).
-Screen-cycle / injection lines need the bench machine re-armed with
-`bringup/tab1a-appcpu-bench-machine.conf` (recipe: `bringup/README.md`).
-
-```
-screen cycle: last stop 3 of 4 | screens visited 0f, registry order ok 0f
-touch injection: 2 of 2 injected clicks reached the widget    (repeats under animation)
-bench window 1000 ms: panel 22 fps (push avg 44781 us, last 43906, max 468006), renders 25 regions/s
-  since boot: 196 pushes, 297 merges (max 4468 us), transpose max 0 us
-  touch: worst indev poll gap 411 ms (last 39), worst event->poll latency 0 ms
-  pixels lag: screen move -> push complete, worst 0 ms
-panel frame trace [stage|mode|cmd|errno]: 0x03002c00   (healthy: stage 3, PIO, RAMWR, errno 0)
-render buffers: 1513472 B of the PSRAM slice
-core 0: no crash recorded · core 1 (UI): no crash recorded
-```
-
-Relevant code: `app/src/ui_link/appcpu_psram.c` (bench indev, transition
-queue, animation, stats windows), `app/src/ui_link/crumb_shm.h` + `crumb.c`
-(the `crash` printers), `app/module/drivers/display/axs15231b.c` (shadow
-merge, async push, pacing, stats, trace), `app/module/drivers/input/
-axs15231b_touch.c` (10 ms scan, ghost/reset), `zephyr/modules/lvgl/
-lvgl_display.c` (flush thread + blocking wait_cb), `app/src/display/main.c` +
-`screen_mgr.c` (chosen display, rotation, workqueue), `bringup/README.md`
-(fragments), `patches/0018-*` (read window), `patches/0019-*` (lean PIO feed).
-
 ## 9. Smooth swipes — the three tiers, and the glass verdict
 
 §7 made static content fast (22–23 fps) and §7.7 paced full-frame motion so a
@@ -456,7 +396,7 @@ none pending:
   recovered it. PIO under the same load never froze (the `nodma` A/B swiped —
   with flicker — but stayed alive), so the hang is the DMA path, not the frame
   config. Leading mechanism: this build keeps `CONFIG_MSPI_ESP32_INTERRUPT=n`
-  (the APPCPU intc core-id bug, §6 #4), so each GDMA piece completes on a *polled
+  (the APPCPU intc core-id bug; a19 backlog), so each GDMA piece completes on a *polled
   busy-wait* (`transfer_start_and_wait`, `mspi_esp32.c`) that holds the driver's
   `bus_lock` (K_FOREVER) at workqueue prio 8 — a piece whose done bit never sets
   spins the UI core. The computed ~172 ms per-piece timeout should bound it; a

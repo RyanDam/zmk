@@ -1,10 +1,9 @@
 # Coban Tab 1a — bench runbook
 
 Everything on this page is **bench work** — the parts a code-side agent cannot
-verify. Each procedure ends with the record to write into
-[`test-results/`](test-results/format.md) (naming/format per `format.md`).
-Board: Tab 1a proto #1 (`compat-matrix.md`). Display/AMP facts:
-`axs15231b-bringup-findings.md`, `appcpu-amp-findings.md`.
+verify. Board: Tab 1a proto #1 (`compat-matrix.md`). Display/AMP facts:
+`axs15231b-bringup-findings.md`, `appcpu-amp-findings.md`. Bench records go
+into the workspace `docs/` or the backlog item the work qualifies.
 
 ## Console capture — read this first (DTR trap)
 
@@ -26,56 +25,6 @@ Rules:
 4. A picture surviving a reflash means the new firmware didn't touch the
    panel (the panel keeps GRAM across resets — only a power cycle clears it).
 
-## c02 — storage + BLE qualification (closed; procedure superseded)
-
-Result: the storage `ESP_ERR_NOT_FOUND` repro was fixed by the 4.5 pin + the
-flash-size/partition work, and the BLE controller assert is gone with the
-current pin — coexistence (BLE HID typing with display + touch live) passes.
-Bench evidence and the archived repro builds: `backlogs/done/c02-*.md`,
-`bringup/archive/c02-*.conf`. Still open on this board: the power/RAM budget
-table — owned by `backlogs/p01-tab1a-power-battery.md`, and `test-results/`
-is where its records go.
-
-## h01 — dev harness probe checklist
-
-Build (blob-free is fine — BLE stays off in the base config):
-
-```sh
-sh zmk/esp-port/build_cobantab1a.sh \
-  -O zmk/esp-port/bringup/tab1a-devkit.overlay \
-  -C zmk/esp-port/bringup/tab1a-devkit.conf
-./flash.sh tab1a
-```
-
-Capture once. ~5 s after boot the harness runs all probes; expected serial
-output and wiring:
-
-| Probe | Expected log | Wiring |
-|---|---|---|
-| WS2812 chase | `WS2812 chase on IO46 (8 px)` then silent | bar DIN→IO46 (P2), **SCLK→IO38** (harness-only, spare TE pin), 5V **from the bar's own supply or USB** + common GND |
-| Keys | `harness: key pos N pressed/released` per press | 4 switches+diodes row→col to GND: rows IO7/IO14, cols IO15/IO16 |
-| I2S tone | `playing i2s0 tone` → `i2s tone done` | speaker on P5 pads; amp already on SOUND nets (IO2/42/41) |
-| VBAT | `VBAT raw <n>` | VBAT pad powered (battery or bench ≤4.2 V); **also** meter the divider: record meter volts + raw → compute ratio → write into `tab1a-hardware-map.md` |
-| DS1302 | *(no probe yet — h02)* | pre-wire breakout SCLK=IO17, IO=IO18, CE=**IO6 (R1, unconfirmed)** if desired |
-
-Failures to log verbatim: `led strip update failed` (check 5V common),
-`i2s write failed` (GDMA conflict would show at configure), `adc read
-failed` (IO5 conflict should be gone since the phantom move — if it returns,
-something else claims IO5).
-
-**Trap (already paid for once):** `i2s_trigger(START) -> -EIO` right after
-configure is *not* hardware — `i2s_esp32` pops the first block from its write
-queue at START, so on ESP32 you must `i2s_write()` the first block(s) **before**
-START (the harness primes 2 blocks). Worth remembering for h03's real driver.
-Likewise `mspi_esp32: Packet 0 failed: -12` means the internal-RAM bounce heap
-is exhausted (see the shield conf note), not a bus fault.
-
-Bare-board software pass (no wiring): chase error-free, tone completes after
-the prime fix, ADC converts (floating raw ~185, `uncompensated` warning is
-benign), matrix shows zero ghost events. The four rows above need the wiring
-to close. Record: `test-results/12-s3-001-tab1a-devkit-probes.md`, one
-observation per row.
-
 ## Studio RPC — the walk (`selftest`) and what moved
 
 **Port history, one paragraph:** pre-merge images answered RPC on P1 UART0
@@ -91,7 +40,7 @@ Harness (install: `../app/scripts/studio-harness/README.md`):
 ```sh
 cd zmk/app/scripts/studio-harness && npm install && npm run framing-test
 node src/cli.js --port /dev/cu.usbserial-XXXX info        # transport proof
-node src/cli.js --port ... selftest 2>&1 | tee ../../esp-port/test-results/a14-$(date +%F)-selftest.md
+node src/cli.js --port ... selftest
 ```
 
 `selftest` walks: device info → lock → screen list/navigate (+
@@ -103,7 +52,7 @@ list/generation-bump → activate live, corrupt-stream upload refused
 built-in fallback reasserts → keymap rebind round-trip (stock keymap
 RPC, a13 positions) → macro rename round-trip. Steps that need an
 on-glass look print an `owner check` line — record what the panel did
-next to each, per `format.md`.
+next to each.
 
 Expected failure modes: no response at all → TX/RX crossed wrong or
 adapter is 5 V; `Failed to select a transport` → chosen node missing
@@ -153,10 +102,10 @@ loader):
 5. **Reversibility proofs, log them:** host-sleep/resume and crash-loop
    recovery must both restore with a bare power-cycle; finally power-cycle →
    Serial/JTAG console + `./flash.sh tab1a` work with zero intervention.
-   Record per `format.md`; tick the compat-matrix tab1a USB_PHY_SEL column
-   ("19/20 → OTG at runtime; reverts at reset; eFuse untouched"). A
-   read-only `espefuse.py --chip esp32s3 summary` baseline belongs in
-   `test-results/` once.
+   Record in the workspace `docs/`; tick the compat-matrix tab1a USB_PHY_SEL
+   column ("19/20 → OTG at runtime; reverts at reset; eFuse untouched"). A
+   read-only `espefuse.py --chip esp32s3 summary` baseline belongs in the
+   record once.
 
 Failure modes: OTG port dead while the P1 console shows the app running →
 the `usb_wrap` pad hand-off isn't reaching hardware (fallback: carried UDC
@@ -187,16 +136,6 @@ traps (BT `select`-back, battery `imply`) and the runtime proof:
 
 ## USB-TTL bench dongles (P1 console + remote BOOT/EN)
 
-**Neither dongle in the repo currently carries P1 data** — both drive EN/IO0
-correctly (mode-walking works), but the console is dark until the
-discriminator below runs. Flashing does not depend on this (native-USB
-loader, section below).
-
-| Dongle | Enumeration on the Mac | Verdict |
-|---|---|---|
-| CP2102 — "the clip" | `/dev/cu.usbserial-*` | Control lines live; UART0 data pair silent in all four polarity combos. Suspect-dead since its first night (failed a TX↔RX loopback at the dongle itself) |
-| CH343 module | `1A86:55D3` on WCH's CH343 driver package (CH341SER does not bind); node stable across replugs, unlike the tab's USJ node | Control lines live (resets + download entry repeatedly observed via enumeration); data pair **silent in both directions**; loopback never run |
-
 Wiring (both; data and strap lines are 3V3 — never wire P1's `+5VIN`):
 
 | Tab 1a P1 | Dongle |
@@ -210,15 +149,6 @@ Wiring (both; data and strap lines are 3V3 — never wire P1's `+5VIN`):
 Asserted = low. 115200 8N1, RX/TX named from the dongle's side
 (`tab1a-hardware-map.md`).
 
-Measured (CH343, OTG app running): **EN (RTS) and IO0 (DTR) live** — RTS
-pulse drops the app node `CB3A:CB1A` and restores ~1.2 s; hold DTR + pulse EN
-raises `303A:1001`; download entry even latches at ~150 ms edges (the clip
-needs the ≥200 ms sequence below). **Data pair dead both ways** — zero bytes
-in capture windows that provably contain resets (the ROM's IO43 output runs
-regardless of firmware), and a blind `kernel reboot cold` did nothing. Ruled
-out: firmware console routing (uart0 is chosen console/shell/log) and the
-eFuse state (`USB_PHY_SEL` only arbitrates GPIO19/20).
-
 **The open-assert trap (WCH driver, macOS).** Every `open()` of the dongle
 port physically asserts DTR+RTS — the chip is held in reset with IO0 low, and
 when the lines release, IO0's pull-up races EN and the chip lands in app or
@@ -231,33 +161,6 @@ loader like a coin toss. Therefore:
 3. esptool's `default_reset` through either dongle is not a reliable entry
    path. Ryan's ≥200 ms sequence below, or the Service-layer `&espboot`,
    remain the ways in.
-
-Minimal bench instrument (pyserial; `esp-console.py` does its own DTR
-discipline and fights this hardware):
-
-```python
-ser = serial.Serial(DONGLE, 115200, timeout=0.2)
-ser.dtr = False; ser.rts = False              # undo the open-assert first
-ser.rts = True;  time.sleep(0.2); ser.rts = False   # EN pulse -> ROM banner window
-time.sleep(1.5); print(ser.read(4096))        # expect `ESP-ROM:esp32s3-…`; 0 bytes = data pair still dead
-```
-
-**Pending discriminator (run in order, before any console session).** Both
-dongles fail with only the data pair dead while all four strap/GND signals
-pass; the board is exonerated up to P1 (`tab1a-hardware-map.md`: continuity
-GPIO43→P1-TXD, pad drive proven, RX verified end-to-end). The unmeasured
-segment is the two data jumpers and their crimps:
-
-1. **Dongle loopback:** jumper TX↔RX at the dongle's own header, send bytes,
-   expect echo. No echo → retire the dongle.
-2. **End-to-end continuity of both data jumpers, off-board** (dongle pin ↔ P1
-   pin, wiggling the crimps while measuring).
-3. Re-run the instrument: `ESP-ROM:` within ~2 s of the EN pulse closes it.
-
-**Meanwhile:** flash via `303A:1001` per the section below (BOOT+RST or
-keymap `&espboot` — unaffected by the dead data pair); keep the CH343 for
-remote EN/IO0 only; never burn `USB_PHY_SEL` — its unburned state *is* the
-only working flash path while the console is dark.
 
 ## Flashing a tab1a whose app already owns the USB-C port
 
@@ -375,7 +278,7 @@ time for 1 MB — that leg records a baseline instead).
 
 **B. UART baseline (stock `tab1a` build, P1 header):** repeat 1 once at
 115200 and once with `--baud 921600` (spot-check, not a product default);
-record both KB/s next to the CDC number in `test-results/a15-<date>.md`. At
+record both KB/s next to the CDC number in the a15 backlog record. At
 115200 expect ~10 KB/s.
 
 Console noise during 1 MB: `logs disable zmk_studio` if the UART capture

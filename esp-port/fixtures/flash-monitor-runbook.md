@@ -1,7 +1,8 @@
 # Flash / monitor / recovery runbook (ESP32-C3 & ESP32-S3 SuperMini)
 
 Per-board flash/monitor/recovery procedure for the C3/S3 SuperMini fixtures.
-All steps verified once; records: `../test-results/00-{c3,s3}-001-flash-monitor.md`.
+All steps verified once; the flash-monitor records are in git history
+(pre-cleanup `esp-port/test-results/`).
 The everyday path is the wrapper scripts (`esp-port/build_esp32.sh`,
 `build_zmk_c3.sh`, `build_zmk_s3.sh`) — they set the toolchain env, build
 `-p always`, and apply the console overlay below.

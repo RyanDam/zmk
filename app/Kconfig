@@ -411,26 +411,6 @@ config ZMK_ASSETS_XIP_HOST
 
 endif # ZMK_ASSETS
 
-config ZMK_VKEY_SHELL
-    bool "Key-matrix dev shell (vkey show/bind/clear/save/macro-name)"
-    depends on SHELL
-    help
-      Bench/dev hook to rebind keymap positions and rename dynamic
-      macros over console until the Studio RPC transport is wired
-      (a14). Speaks the same keymap APIs Studio uses, so the tab1a
-      keymap screen and Studio stay consistent. The tab's virtual keys
-      are real keymap positions (zmk-config cobantab1a.keymap) — there
-      is no separate vkeymap model anymore (a13 audit).
-
-config ZMK_VKEY_BENCH
-    bool "Firmware-resident keymap tap loop (BLE wedge bench)"
-    help
-      Raises real keymap press+release edges (position 9, 80 ms hold)
-      every 500 ms starting 12 s after boot — a self-typing HID
-      notification source that needs no console, so BLE wedge repros
-      survive a zero-console build (backlog c03). Off in product
-      builds; enable via bringup confs only.
-
 menuconfig ZMK_RGB_UNDERGLOW
     bool "RGB Addressable LED Underglow"
     select LED_STRIP

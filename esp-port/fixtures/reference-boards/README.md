@@ -158,9 +158,8 @@ board datasheet (PDF), the Zephyr `esp32c3_supermini` board definition
 ### Confirmed on real hardware (2026-09-26 bring-up)
 
 esptool v5.4.0 (flash + monitor over the native USB port, macOS host)
-reported, for **unit 01 of each chip** (see
-`../test-results/00-c3-001-flash-monitor.md` and
-`../test-results/00-s3-001-flash-monitor.md`):
+reported, for **unit 01 of each chip** (the flash-monitor transcripts are
+in git history, pre-cleanup `esp-port/test-results/`):
 
 - **C3:** ESP32-C3 (QFN32) **revision v0.4**, single core 160 MHz,
   **4 MB flash (XMC)**, no PSRAM, 40 MHz crystal, **USB mode

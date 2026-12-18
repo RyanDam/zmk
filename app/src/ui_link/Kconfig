@@ -159,7 +159,7 @@ endif # ZMK_UI_REMOTE
 
 config ZMK_TAB1A_CRUMB
 	bool "Bench instrument: crash breadcrumb for the faulting core"
-	depends on ZMK_UI_REMOTE || ZMK_ASSET_STORE_BENCH
+	depends on ZMK_UI_REMOTE
 	select XTENSA_FATAL_BREADCRUMB
 	default n
 	help

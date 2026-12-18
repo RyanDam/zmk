@@ -232,61 +232,6 @@ config ZMK_DISPLAY_BRIGHTNESS_PCT
 
 endif # ZMK_DISPLAY_SCREEN_MGR
 
-menuconfig ZMK_DISPLAY_DEBUG_OVERLAY
-    bool "On-screen debug overlay (bench builds only)"
-    default n
-    help
-      One switch for every on-glass diagnostic, so a bench build is
-      `-DCONFIG_ZMK_DISPLAY_DEBUG_OVERLAY=y` and a product build never
-      carries any of it. Enable only for a bench session: the parts that
-      cover the UI (touch chip, dbg page, container borders) are meant to
-      be seen, not shipped.
-
-      Backlog d05 turns this into a runtime-toggled overlay over more seams;
-      until then this is the only debug-overlay family — do not add a second
-      one.
-
-if ZMK_DISPLAY_DEBUG_OVERLAY
-
-config ZMK_DISPLAY_DEBUG_OVERLAY_TOUCH
-    bool "Touch readout: chip on every page + a dbg page"
-    depends on ZMK_DISPLAY_SCREEN_MGR && AXS15231B_TOUCH
-    default y
-    help
-      A translucent "touch dbg" chip on every page (raw coordinates, the
-      swipe verdict, event counters) plus a full "dbg" page with a dot
-      following the finger and the controller's watchdog state. It covers
-      the UI and adds a page to the swipe order.
-
-      Reachable from the bench via
-      esp-port/bringup/tab1a-touchdbg.conf (workspace backlog h05).
-
-config ZMK_DISPLAY_DEBUG_OVERLAY_LAYOUT
-    bool "Layout borders on every LVGL container"
-    default y
-    help
-      Draws a colored outline on every plain container — tiles, chips,
-      boxes, tracks — so page boxes, the reach band and flex padding are
-      visible on the glass while layout is being debugged. Labels, arcs and
-      scrollbars stay clean, the border draws inside the object box (nothing
-      moves), and containers created after boot (widget rebuilds) are
-      outlined too.
-
-if ZMK_DISPLAY_DEBUG_OVERLAY_LAYOUT
-
-config ZMK_DISPLAY_DEBUG_OVERLAY_LAYOUT_PX
-    int "Debug border width (px)"
-    range 1 8
-    default 1
-
-config ZMK_DISPLAY_DEBUG_OVERLAY_LAYOUT_COLOR
-    hex "Debug border color (RGB888)"
-    default 0xFF0000
-
-endif # ZMK_DISPLAY_DEBUG_OVERLAY_LAYOUT
-
-endif # ZMK_DISPLAY_DEBUG_OVERLAY
-
 config ZMK_DISPLAY_POMODORO_SCREEN
     bool "Pomodoro screen (breath quote, hold-to-start, session bar)"
     depends on ZMK_DISPLAY_SCREEN_MGR && ZMK_POMODORO

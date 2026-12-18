@@ -40,13 +40,14 @@ All commands from the workspace root; both images need `ESPRESSIF_TOOLCHAIN_PATH
   `./build.sh tab1a-amp` says so in its own last line.
 - Console is the host's USB-Serial-JTAG CDC, VID:PID `303A:1001` — identical
   to the ROM bootloader's, so match on `VID:PID`, never on the
-  `/dev/cu.usbmodem…` name. `bringup/tab1a-usj-bootlog.py` captures across a
-  reset (the CDC node vanishes while the chip resets, so a plain `cat` misses
-  the boot log; `--prime` pokes a long-idle console without resetting);
-  `bringup/tab1a-dongle-reset.py` drives reset/boot/download over the clip's
-  control lines. **Measured on this clip: DTR = EN, RTS = BOOT** (older bench
-  docs had these swapped). Commands: `ui status`, `ui restart`, `ui ready`,
-  `crash`, `settings`, `device list`.
+  `/dev/cu.usbmodem…` name. A plain `cat` misses the boot log across a chip
+  reset (the CDC node vanishes while the chip resets) — open the port once
+  per boot in one long-lived process. (The reset-spanning capture script and
+  the clip control-line driver were bench tools removed in the 2026-12
+  cleanup; git history keeps them under `esp-port/bringup/`.) **Measured on
+  this clip: DTR = EN, RTS = BOOT** (older bench docs had these swapped).
+  Commands: `ui status`, `ui restart`, `ui ready`, `crash`, `settings`,
+  `device list`.
 
 ## How AMP actually works here (source-verified, v4.5.0-18 pin)
 
@@ -90,8 +91,7 @@ continues immediately after — the same bytes, named through the other bus
   aliased block (appcpu once reported 75.4 KiB "used" inside 72 KiB);
 - **`iram0_*` headroom is not free memory** — those are bytes `.dram0.*`
   already reached. One number per image: the gap from the top of what was
-  placed to the top of the block. `bringup/tab1a-sram-budget.py` computes it
-  (works even on a failed link; reproduces the linker to the byte).
+  placed to the top of the block.
 
 Measured budget (probe-tree, so slightly conservative):
 
@@ -108,7 +108,7 @@ Measured budget (probe-tree, so slightly conservative):
   screen layer another 4,136 B. The 307,200 B software-rotation frame
   (`axs_rotate_frame`) cannot fit internal SRAM at **any** split — PSRAM
   placement on the UI image is mandatory, not an optimization.
-- Host levers, each measured once (`bringup/tab1a-price-host-dram.sh`):
+- Host levers, each measured once:
   `CONFIG_ZMK_DYNAMIC_MACROS_COUNT` 16→8 = **+14,560 B** (not 14,336 — the
   same Kconfig sizes four smaller arrays; **price a Kconfig by diffing symbols
   between two builds, never by reading one array**), and
@@ -442,37 +442,21 @@ holding the CDC enters download mode via BOOT+RST, exactly like the product
 shape (runbook §b06). Post-session verdicts: reflash `tab1a-amp` and
 `settings get` — NVS survived without a console listening.
 
-## Open threads
+## Known limitations and caveats
 
 - `.rtc.force_slow` (36 B, the PM sleep-mode refcount) and `.iram0.vectors`
   both land at `0x3fcd3000` on the APPCPU image — core 1's vector base. Touch
-  interrupts have since run on core 1 without incident, but the overlap is
+  interrupts have run on core 1 without incident, but the overlap is
   unexplained (no `rtc_slow_seg` in the APPCPU region list); verify before
   trusting a core-1 fault dump.
-- One long busy boot reported `peer … dropped 16` (frames arriving while core 1
-  was parked during churn writes, suspected); re-check after a quiet boot.
-- 3 flash ops (9 ms total) remain after the read window, unidentified.
-- Something maps MMU pages beyond the driver's three windows
-  (`bootloader_mmap()` / AMP loader suspected); benign so far — the XIP
-  round-trip is the safety answer, not the map dumps.
-- Interrupt-mode MSPI on core 1 still needs the intc indexing repair
-  (poll mode is bench-only).
-- A `native_sim` unit test over `zmk_ui_state_server_rx` (two chunks,
-  `first_pos` 0 and 8) — needs the `x86_64-zephyr-elf` SDK; its absence is
-  why the chunk bug survived.
-- The glue (`LV_Z_POINTER_FROM_CHOSEN_TOUCH`) vs `ui_helpers.c` indev overlap
-  is worth a look in stage 2.
-- Product decisions, open: does the shipping build become an AMP pair (power
-  qualification first — core 1 idle draw is unmeasured), and how do asset
-  blobs reach core 1 (read-window mapping for the assets partition is
-  affordable, measured).
+- Interrupt-mode MSPI on core 1 needs the intc indexing repair (§Peripheral
+  ownership); **poll mode is bench-only**.
 - The asset GC quiesce handshake cannot complete on an AMP pair: the only
   ack-er (`anim_tick_cb`) lives on the UI image while the store/GC live on
   the host image, and `state_client.c` forwards only `ZMK_ASSETS_CHANGED` —
   so the host's `request_quiesce()` always times out (3 s) and compaction is
-  skipped with a log. Bench-only and fail-safe today (the shipping product
-  is a single image, where the local handshake completes). If the product
-  adopts the AMP pair, add a host→server QUIESCE request and server→host ACK
-  over ui_link (new protocol.h ids, e.g. `UI_T_D_QUIESCE`/`UI_T_U_QUIESCE_ACK`,
-  handled in state_server.c/state_client.c) so the UI core's anim engine can
-  park and ack.
+  skipped with a log. Fail-safe today (the shipping product is a single
+  image, where the local handshake completes). If the product adopts the AMP
+  pair, add a host→server QUIESCE request and server→host ACK over ui_link
+  (new protocol.h ids, e.g. `UI_T_D_QUIESCE`/`UI_T_U_QUIESCE_ACK`, handled in
+  state_server.c/state_client.c) so the UI core's anim engine can park and ack.

@@ -85,8 +85,8 @@ list + generation bump → activate live; a deliberately corrupted stream
 refused with `committed=false`; delete → built-in fallback reasserts),
 keymap rebind round-trip, macro rename round-trip; prints PASS/FAIL per
 step, and flags the few steps that need an on-glass owner look. Save
-the transcript to `esp-port/test-results/` as the evidence (that is
-backlog d07 for the a18 steps).
+the transcript as the evidence — workspace `docs/` or the backlog item the
+work qualifies (backlog d07 for the a18 steps).
 
 ## Notes
 

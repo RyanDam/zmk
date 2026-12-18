@@ -55,8 +55,8 @@ Generic upstream build (for other boards/shields): `cd app && west build -b <boa
 ## ESP32-S3 / Coban Tab 1a board
 
 - **Boot / reset by hand:** a CP210x or CH343 USB-TTL on the board's EN/BOOT
-  lines puts it into the bootloader or resets it — the role
-  `esp-port/bringup/tab1a-dongle-reset.py` drives. These USB-TTLs carry **no
+  lines puts it into the bootloader or resets it (DTR→BOOT/IO0, RTS→EN/RST;
+  wiring in `esp-port/tab1a-bench-runbook.md`). These USB-TTLs carry **no
   UART debug**; don't look for logs on them.
 - **Production USB is HID:** the shipping Tab 1a enumerates as **USB HID** on
   GPIO19/GPIO20 (the S3's USB D−/D+), AMP or not. **Do not burn the USB-PHY

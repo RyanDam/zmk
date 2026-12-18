@@ -4,11 +4,13 @@ Working records for the ZMK ESP32-C3/S3 port and the Coban Tab 1a product
 board. These are **records for the people working on the port** — silicon
 facts, measurements, traps, bench procedures — not user-facing documentation.
 
-Every record here is facts-only: dated status logs and investigation
-chronicles were compressed out of the working tree; their full text is in git
-history up to commit `2ea31bdd`. Backlog status lives in
-[`../../backlogs/`](../../backlogs/), phase plans in
-[`../implement_plan.md`](../implement_plan.md) and the workspace `docs/`.
+Every record here is facts-only: dated status logs, investigation chronicles
+and bench-evidence transcripts were compressed out of the working tree (the
+2026-12-18 cleanup removed the rest — phase plans, `test-results/`, and the
+closed-item bench fragments); their full text is in git history (chronicles up
+to commit `2ea31bdd`, everything else up to the cleanup commit). Backlog
+status lives in [`../../backlogs/`](../../backlogs/) and the workspace
+`docs/`.
 
 ## Layout
 
@@ -16,16 +18,15 @@ history up to commit `2ea31bdd`. Backlog status lives in
 | --- | --- |
 | `tab1a-hardware-map.md` | **pin authority** for Coban Tab 1a: GPIO allocation, GDMA channels, wiring decisions, conflicts ledger |
 | `compat-matrix.md` | compatibility matrix / issue checklist per physical board |
-| `tab1a-bench-runbook.md` | live bench procedures: console capture (DTR trap), USB topology, download mode, flashing, bulk asset upload |
-| `display-touch-responsiveness.md` | the running AMP system: who owns display/touch/flash/PSRAM per core, frame/tap journeys, measured fps, pacing rules |
+| `tab1a-bench-runbook.md` | bench procedures that outlive a single item: console capture (DTR trap), Studio RPC walk, USB-C OTG topology, download mode, flashing, bulk asset upload |
+| `display-touch-responsiveness.md` | the AMP system: who owns display/touch/flash/PSRAM per core, frame/tap journeys, measured fps, pacing rules, the smooth-swipe verdicts |
 | `appcpu-amp-findings.md` | AMP facts: how the S3 second core really boots, memory budgets, peripheral-ownership rules, flash barrier + read window, Kconfig traps |
 | `axs15231b-bringup-findings.md` | display/touch facts: QSPI wire protocol, the production frame, mode-3 inverter, RGB565 order, I²C open-drain trap, prior-work register |
 | `studio-rpc-upload-findings.md` | Studio RPC upload facts: logging is the hot path (immediate mode + 115200 console + per-packet INF = ~107 ms/call; the WRN caps + LOG_DBG fix), verified rates, and chunk loss = the macOS host throttle (c08) with the retry/reattach client contract |
 | `toolchain-esp32.md` | the Espressif cross-toolchain: why, install layout, exact compiler names, `ESPRESSIF_TOOLCHAIN_PATH` |
-| `bringup/README.md` | live-vs-archived table of the bench-only build fragments (`bringup/`) |
+| `bringup/` | the AMP bench-build fragments the workspace `build.sh` tab1a-amp* targets consume (its README says what is kept and why); every other fragment is gone — git history |
 | `patches/README.md` | one row per carried Zephyr/HAL patch: why, owner, how to retire (`apply-zephyr-patches.sh` re-applies after every `west update`) |
 | `fixtures/` | C3/S3 matrix-keyboard fixture docs (BOM, pin maps), per-chip flash/monitor runbook, reference-board records |
-| `test-results/` | bench evidence, one transcript per test, format per `test-results/format.md` — this is where new evidence goes |
 | `build_esp32.sh`, `build_zmk_c3.sh`, `build_zmk_s3.sh` | C3/S3 SuperMini fixture builds |
 | `build_cobantab1a.sh`, `build_cobantab1a_appcpu.sh` | Coban Tab 1a product / AMP-UI image builds (the everyday entry point is the workspace-root `./build.sh` / `./flash.sh`) |
 
@@ -56,9 +57,9 @@ history up to commit `2ea31bdd`. Backlog status lives in
 - **Asset uploads are commit-last, not transactional** (`ZMKAS002` appends
   blobs into free gaps and rewrites only the manifest sector as the *last*
   act, so any interruption provably leaves the previous generation
-  byte-identical; probe validates the manifest CRC before trusting anything).
-  Rationale: workspace `docs/a15-bulk-asset-upload-plan.md`; bench procedure:
-  runbook §a15.
+  byte-identical; the validator checks the manifest CRC before trusting
+  anything). Rationale: workspace `docs/a15-bulk-asset-upload-plan.md`;
+  bench procedure: runbook §a15.
 - **The studio-harness loads protos live from `modules/msgs/`** (protobufjs:
   fields camelCase, `fromObject` takes oneof *members* flat, virtual oneof
   wrappers are `toObject`-only, enum `GENERIC` is 0/falsy). The harness

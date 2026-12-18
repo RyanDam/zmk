@@ -74,11 +74,11 @@ Options:
                on this device; console/shell are on UART0/P1 anyway)
   -f, --flash  Run west flash after building
   -C, --conf <file>
-               Extra Kconfig fragment for a bring-up build, relative to the
-               repo root or absolute (e.g. esp-port/bringup/init-only.conf)
+               Extra Kconfig fragment for a bench build, relative to the
+               repo root or absolute (fragments live in esp-port/bringup/)
   -O, --overlay <file>
                Extra devicetree overlay, applied after the shield's own
-               overlay (e.g. esp-port/bringup/spi-path.overlay)
+               overlay (same directory)
   -h, --help   Show help
 
 Environment:
@@ -88,8 +88,6 @@ Environment:
 Examples:
   $(basename "$0") --no-blobs
   $(basename "$0") --flash
-  $(basename "$0") -C esp-port/bringup/init-only.conf
-  $(basename "$0") -C esp-port/bringup/spi-path.conf -O esp-port/bringup/spi-path.overlay
 EOF
 }
 

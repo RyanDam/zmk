@@ -113,4 +113,4 @@ ROW3: K(A)  K(B)  K(C)  K(D)
 
 The test keymap ships in the repo
 (`app/boards/shields/esp32{s3,c3}_matrix_fixture/`); the physical positions
-above are the reference for press/verify steps in `test-results/`.
+above are the reference for the press/verify steps.

@@ -98,6 +98,7 @@ Traps, all measured:
   `PATH`, so a relative prefix resolves against the source dir. Pass it via
   the environment only.
 
-Hardware verification records: `test-results/00-{c3,s3}-001-flash-monitor.md`
-(philosophers on both SuperMinis, console via USB-Serial/JTAG, esptool v5.4
-from macOS).
+Hardware verification records: the flash-monitor transcripts were removed in
+the 2026-12 cleanup — git history keeps them
+(`esp-port/test-results/00-{c3,s3}-001-flash-monitor.md`: philosophers on both
+SuperMinis, console via USB-Serial/JTAG, esptool v5.4 from macOS).

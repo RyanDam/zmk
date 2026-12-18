@@ -2,12 +2,12 @@
 
 Target audience: the ZMK Studio frontend team building the UI for device settings.
 
-This document describes the new `settings` RPC subsystem added to the ZMK firmware
-(branch `feat/studio-device-settings`, commit `0cfb3ba0`). It covers the wire format,
+This document describes the `settings` RPC subsystem added to the ZMK firmware.
+It covers the wire format,
 the full message schema, the semantics of every field, and the recommended client
 behavior for building a settings UI.
 
-Proto source: `zmk-studio-messages` commit `ff7f991`
+Proto source: the `zmk-studio-messages` revision pinned in `app/west.yml`
 (`proto/zmk/settings.proto`, `proto/zmk/settings.options`, `proto/zmk/studio.proto`).
 
 ---
@@ -467,8 +467,8 @@ snapshot rather than from board-specific knowledge.
   Studio clients (they will simply be ignored).
 - Subsystem tag `9` is reserved for `settings` in `studio.proto`; request/response
   oneof choices `1`/`2` are `get_settings`/`set_settings` respectively.
-- If the frontend generates TypeScript/JS bindings, generate them from
-  `zmk-studio-messages` commit `ff7f991` (or later) so `settings.proto` is
+- If the frontend generates TypeScript/JS bindings, generate them from the
+  `zmk-studio-messages` revision pinned in `app/west.yml` so `settings.proto` is
   included.
 
 ---

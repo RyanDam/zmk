@@ -46,7 +46,7 @@ Sources: `ref/JC3248W535EN/README.md:64-88` (pin tables),
 | 39/40 | QSPI D2/D3 | **used** | `overlay:64-67` |
 | 41 | I2S0 DATA out (`I2S0_O_SD_GPIO41`) → NS4168 DIN | reserved (h03) | speaker pads P5/±VAT→-SP downstream |
 | 42 | I2S0 BCLK (`I2S0_O_BCK_GPIO42`) | reserved (h03) | |
-| 43/44 | Console UART0 TX/RX | **used** | don't key-scan. **tab-01 bench note (2026-11-28):** `RXD2` verified end-to-end (shell commands via P1 reboot the tab); TXD-side bytes never reached the bench, but a meter confirms GPIO43→P1-TXD is continuous and the pinctrl driver provably drives the pad (same apply pass as the working RX cell) — the prime suspect is the bench jumper itself (back-pushed pin after a swap), not the board. `bringup/tab1a-console-ioport.overlay` (TX→IO17) stands as fallback if the wire check clears. **tab-01 bench note (2026-12-03):** a CH343 dongle replacing the old one reproduces the verdict exactly — EN/IO0/DTR/RTS all respond, both data directions silent; two-dongle tally + pending tests in `tab1a-bench-runbook.md` §USB-TTL bench dongles |
+| 43/44 | Console UART0 TX/RX | **used** | don't key-scan. tab-01 console-silence forensics (2026-11/12): board side proven good — GPIO43→P1-TXD continuous, pinctrl provably drives the pad, RXD2 verified end-to-end; prime suspect is the bench jumper/wiring, not the board. The IO-port fallback overlay (TX→IO17, `tab1a-console-ioport.overlay`) and the full test tallies are in git history (pre-cleanup `esp-port/bringup/`) |
 | 45 | QSPI CS (via `&gpio1 13`) | **used** | also VDD_SPI strapping — keep as-is |
 | 46 | WS2812 light-bar DIN (h04/devkit) | reserved (h04) | **strapping pin** (ROM message output): a WS2812 DIN idles the line low at reset → ROM log behaviour changes but boot is unaffected; document on the final board |
 | 47 | QSPI CLK | **used** | `overlay:43` |
@@ -109,9 +109,11 @@ GPIO numbering note: the S3 port splits controllers — `&gpio0` = IO0–31,
 
 ## Dev harness (`tab1a-devkit` build)
 
-Overlay/conf: `zmk/esp-port/bringup/tab1a-devkit.{overlay,conf}` — usage at the
-top of the overlay. Bench wiring checklist + capture recipe:
-[`tab1a-bench-runbook.md`](tab1a-bench-runbook.md).
+Probe code: `app/src/tab1a/tab1a_harness.c` (gated on `CONFIG_ZMK_TAB1A_HARNESS`
+and on each devicetree node, so it is inert without the devkit overlay). The
+devkit overlay/conf fragments were removed in the 2026-12 cleanup — git
+history keeps them (`esp-port/bringup/tab1a-devkit.{overlay,conf}`, usage at
+the top of the overlay).
 
 | Harness part | Pins | Build symbol / probe |
 |---|---|---|

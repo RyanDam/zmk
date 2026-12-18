@@ -25,7 +25,3 @@ target_sources_ifdef(CONFIG_ZMK_STUDIO_STATS app PRIVATE stats_subsystem.c)
 target_sources_ifdef(CONFIG_ZMK_STUDIO_POMO app PRIVATE pomo_subsystem.c)
 target_sources_ifdef(CONFIG_ZMK_STUDIO_ASSETS app PRIVATE assets_subsystem.c)
 target_sources_ifdef(CONFIG_ZMK_STUDIO_ASSET_UPLOAD app PRIVATE asset_upload.c gif_validate.c)
-target_sources_ifdef(CONFIG_ZMK_ASSET_STORE_BENCH app PRIVATE asset_store_bench.c)
-# Bench wedge telemetry reads DWC2 registers through the driver's own struct.
-target_include_directories_ifdef(CONFIG_ZMK_ASSET_STORE_BENCH app PRIVATE
-                                     ${ZEPHYR_BASE}/drivers/usb/common)

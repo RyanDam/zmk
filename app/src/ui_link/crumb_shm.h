@@ -385,16 +385,6 @@ struct amp_stage {
  */
 void zmk_tab1a_crumb_reason(uint32_t reason);
 
-/* Bench only (CONFIG_ZMK_ASSET_STORE_BENCH): copy core `core`'s record into *out,
- * false when that slot holds no fault. Implemented in crumb.c.
- */
-#ifdef CONFIG_ZMK_ASSET_STORE_BENCH
-bool zmk_tab1a_crumb_copy(unsigned core, struct amp_crumb *out);
-
-/* Copy the fault-time snapshot, false when no core has taken one this boot. */
-bool zmk_tab1a_fatal_copy(struct amp_fatal *out);
-#endif
-
 #endif /* !_ASMLANGUAGE */
 
 #endif /* ZMK_UI_LINK_CRUMB_SHM_H */
