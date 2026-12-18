@@ -18,7 +18,7 @@ const KB = Number(arg("kb", 64));
 const GAP = Number(arg("gap", 0));
 
 const sp = new SerialPort({ path: port, baudRate: 115200 });
-await new Promise((res, rej) => { sp.once("open", res); sp.once("err", rej); });
+await new Promise((res, rej) => { sp.once("open", res); sp.once("error", rej); });
 
 const data = Buffer.alloc(1024);
 data.fill(0xa5);

@@ -28,7 +28,8 @@ export function encodeFrame(payload) {
 
 /**
  * Incremental decoder: feed arbitrary chunks, get whole payloads out.
- * Throws on framing errors (SOF mid-frame) so callers can resync.
+ * An unescaped SOF mid-frame drops the partial frame and resyncs on the
+ * next SOF — the same recovery as the firmware's msg_framing.c collector.
  */
 export class FrameDecoder {
   #idle = true;
@@ -61,7 +62,14 @@ export class FrameDecoder {
           this.#idle = true;
           break;
         case SOF:
-          throw new Error("framing error: SOF inside a frame (lost sync?)");
+          /* Mirror msg_framing.c: an unescaped SOF mid-frame means the
+           * partial frame is garbage (FRAMING_STATE_ERR); the firmware's
+           * collector drops it and resyncs on the next SOF. Throwing here
+           * left the decoder stuck mid-frame forever — every later frame
+           * failed to decode while rpc.js logged a false "(resynced)". */
+          this.#buf = [];
+          this.#escaped = false;
+          break;
         default:
           this.#buf.push(b);
       }

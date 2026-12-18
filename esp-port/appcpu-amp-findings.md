@@ -466,3 +466,13 @@ shape (runbook §b06). Post-session verdicts: reflash `tab1a-amp` and
   qualification first — core 1 idle draw is unmeasured), and how do asset
   blobs reach core 1 (read-window mapping for the assets partition is
   affordable, measured).
+- The asset GC quiesce handshake cannot complete on an AMP pair: the only
+  ack-er (`anim_tick_cb`) lives on the UI image while the store/GC live on
+  the host image, and `state_client.c` forwards only `ZMK_ASSETS_CHANGED` —
+  so the host's `request_quiesce()` always times out (3 s) and compaction is
+  skipped with a log. Bench-only and fail-safe today (the shipping product
+  is a single image, where the local handshake completes). If the product
+  adopts the AMP pair, add a host→server QUIESCE request and server→host ACK
+  over ui_link (new protocol.h ids, e.g. `UI_T_D_QUIESCE`/`UI_T_U_QUIESCE_ACK`,
+  handled in state_server.c/state_client.c) so the UI core's anim engine can
+  park and ack.

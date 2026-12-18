@@ -260,7 +260,7 @@ async function uploadAsset(rpcClient, file, opts, ctx) {
           "assets"
         ).listAssets ?? {};
       if (
-        !(l.assets ?? []).some((a) => a.name === name && a.size === data.length)
+        !(l.assets ?? []).some((a) => a.name === name && a.len === data.length)
       ) {
         throw endErr;
       }
@@ -1397,9 +1397,13 @@ const port = new SerialPort({
   path: values.port,
   baudRate: Number(values.baud),
 });
+/* serialport emits 'error', never 'err' (once("err") never fires, so an
+ * open failure became an uncaught 'error' crash). Keep a session-long
+ * listener so a mid-run unplug fails the run instead of crashing. */
+port.on("error", (e) => console.error(`serial: ${e.message}`));
 await new Promise((resolve, reject) => {
   port.once("open", resolve);
-  port.once("err", reject);
+  port.once("error", reject);
 });
 
 const rpcClient = await StudioRpc.connect(port);

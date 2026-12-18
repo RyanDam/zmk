@@ -438,6 +438,7 @@ static void nav_apply(void) {
     struct zmk_display_screen_changed ev = {.index = target};
 
     strncpy(ev.name, registry[target]->name, sizeof(ev.name) - 1);
+    ev.name[sizeof(ev.name) - 1] = '\0'; /* strncpy stops short on a 16+ char name */
     raise_zmk_display_screen_changed(ev);
 }
 

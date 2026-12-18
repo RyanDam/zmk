@@ -49,7 +49,7 @@ const crc = crc32(data);
 const serial = new SerialPort({ path: port, baudRate: 115200 });
 await new Promise((res, rej) => {
   serial.once("open", res);
-  serial.once("err", rej);
+  serial.once("error", rej);
 });
 const client = await StudioRpc.connect(serial);
 

@@ -31,12 +31,22 @@ mkdir -p "$CACHE" "$OUT"
 
 fetch() { # fetch <name> <repo-path>   (caches + records sha256 provenance)
     local name="$1" path="$2" dest="$CACHE/$1.ttf"
-    if [[ -s "$dest" ]]; then return 0; fi
+    if [[ -s "$dest" ]]; then
+        # Verify against the recorded sha256: an interrupted or failed curl
+        # leaves a partial file that -s would accept forever.
+        if [[ -s "$dest.sha256" ]]; then
+            shasum -a 256 -c "$dest.sha256" >/dev/null 2>&1 && return 0
+            echo "cached $name failed its sha256 - refetching" >&2
+            rm -f "$dest" "$dest.sha256"
+        else
+            return 0
+        fi
+    fi
     echo "fetching $name ..."
     # URL-encode [ ] for the variable-font path
     local url="$GOOGLE/${path// /%20}"
     url="${url//[/%5B}"; url="${url//]/%5D}"
-    curl -fsSL --retry 3 -o "$dest" "$url"
+    curl -fsSL --retry 3 -o "$dest" "$url" || { rm -f "$dest"; return 1; }
     shasum -a 256 "$dest" | tee "$dest.sha256"
 }
 
@@ -125,6 +135,10 @@ if "lv_font_tab1a_icons_24" not in t:
          " * entry when regenerating via gen_fonts.sh -- the script re-applies\n"
          " * both). */\n"
          "LV_FONT_DECLARE(lv_font_tab1a_icons_24);\n\n" + anchor, 1)
+if ".fallback = NULL," not in t and "&lv_font_tab1a_icons_24," not in t:
+    sys.exit("barlow_24: generated file has neither '.fallback = NULL,' nor the "
+             "chained fallback - converter output changed; the icon fallback "
+             "chain was NOT applied")
 t = t.replace("    .fallback = NULL,", "    .fallback = &lv_font_tab1a_icons_24,")
 p.write_text(t)
 print("barlow_24 fallback chained")

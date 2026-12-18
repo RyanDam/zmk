@@ -210,7 +210,14 @@ static void client_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
         last_pong_ms = k_uptime_get();
         break;
     case UI_T_U_LOG:
-        LOG_INF("apc| %.*s", MIN((int)(len - 1U), (int)UI_MSG_MAX - 1), (const char *)payload + 1);
+        /* len == 0 would wrap the precision to -1, and %.*s with a negative
+         * precision reads until NUL (cbprintf falls back to strlen). The log
+         * relay always sends >= 1 byte, so a zero-length frame is a corrupt
+         * bus frame: drop it. */
+        if (len > 0) {
+            LOG_INF("apc| %.*s", MIN((int)(len - 1U), (int)UI_MSG_MAX - 1),
+                    (const char *)payload + 1);
+        }
         break;
     case UI_T_U_FAULT: {
         const struct ui_u_fault *f = (const struct ui_u_fault *)payload;

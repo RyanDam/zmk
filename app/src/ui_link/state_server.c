@@ -352,6 +352,13 @@ bool zmk_ui_state_server_rx(uint8_t type, const uint8_t *payload, uint16_t len) 
         break;
     }
     case UI_T_D_KEYMAP: {
+        /* The header fields read below (ready/layer/first_pos/count) must be
+         * covered by a length check too: every sibling case validates len
+         * first, and the tiles guard below does not cover the 4-byte header.
+         * A short (corrupt) frame would otherwise commit a stale ready byte. */
+        if (len < sizeof(struct ui_d_keymap)) {
+            return true;
+        }
         const struct ui_d_keymap *m = (const struct ui_d_keymap *)payload;
 
         if (m->ready) {

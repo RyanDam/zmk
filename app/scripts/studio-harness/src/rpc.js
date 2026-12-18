@@ -128,7 +128,7 @@ export class StudioRpc {
     try {
       frames = this.decoder.push(chunk);
     } catch (e) {
-      console.error(`framing: ${e.message} (resynced)`);
+      console.error(`framing: ${e.message}`);
       return;
     }
 

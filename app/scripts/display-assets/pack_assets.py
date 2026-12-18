@@ -39,6 +39,8 @@ ENTRY = struct.Struct("<16sIIHHI")
 DATA_FLOOR = 4096  # blobs start at sector 1 so a manifest rewrite never
                    # shares a sector with art (matches assets.c)
 KINDS = {".gif": 0, ".json": 1}
+ENTRY_MAX = 32  # app/src/assets.c ENTRY_MAX: the firmware rejects a manifest
+                # claiming more entries and ignores the whole image
 
 
 def main() -> int:
@@ -57,6 +59,9 @@ def main() -> int:
                    if p.is_file() and p.suffix.lower() in KINDS)
     if not files:
         print(f"no .gif/.json assets in {args.assets_dir}", file=sys.stderr)
+    if len(files) > ENTRY_MAX:
+        sys.exit(f"{len(files)} assets exceeds the firmware's ENTRY_MAX "
+                 f"({ENTRY_MAX}) - the device would ignore the whole image")
 
     names = {}
     entries, blobs = [], []

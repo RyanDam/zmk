@@ -33,4 +33,23 @@ const out3 = dec3.push(
 assert.equal(out3.length, 2);
 assert.equal(hex(out3[1]), "0203");
 
-console.log("framing: 5/5 vectors pass");
+// A corrupted frame (SOF mid-data, e.g. a device TX-ring drop of a framing
+// byte) must not wedge the decoder: the partial frame is dropped and the
+// next clean frame decodes — the firmware resyncs the same way
+// (msg_framing.c FRAMING_STATE_ERR -> rpc_frame_collect returns 0 -> IDLE).
+const dec4 = new FrameDecoder();
+const out4 = dec4.push(
+  Uint8Array.from([0xab, 0x01, 0xab, 0x02, ...encodeFrame([9])])
+);
+assert.equal(out4.length, 1);
+assert.equal(hex(out4[0]), "09");
+
+// Frames completed before the corruption in the same chunk survive.
+const dec5 = new FrameDecoder();
+const out5 = dec5.push(
+  Uint8Array.from([...encodeFrame([1]), 0xab, 0x02, ...encodeFrame([2])])
+);
+assert.equal(out5.length, 2);
+assert.equal(hex(out5[1]), "02");
+
+console.log("framing: 7/7 vectors pass");

@@ -24,7 +24,7 @@ const ms = () => String(((Date.now() - t0) / 1000).toFixed(1)).padStart(6);
 const log = (...a) => console.log(`[${ms()}s]`, ...a);
 
 const sp = new SerialPort({ path: port, baudRate: 115200 });
-await new Promise((res, rej) => { sp.once("open", res); sp.once("err", rej); });
+await new Promise((res, rej) => { sp.once("open", res); sp.once("error", rej); });
 log("port open (close+open: no USB port reset)");
 
 const client = await StudioRpc.connect(sp);
@@ -33,7 +33,7 @@ const call = (sys, type, payload, timeoutMs = 8000) =>
     (r) => JSON.stringify(r).slice(0, 120),
     (e) => `FAIL ${String(e.message).slice(0, 60)}`);
 
-log("deviceInfo:", await call("device", "getDeviceInfo", {}, 15000).catch((e) => "FAIL " + e.message));
+log("deviceInfo:", await call("core", "getDeviceInfo", {}, 15000).catch((e) => "FAIL " + e.message));
 log("uploadStatus:", await call("assets", "uploadStatus", {}, 6000));
 
 const begin = await call("assets", "uploadBegin",
@@ -44,7 +44,7 @@ const chunk = Buffer.alloc(1024, 0xa5);
 log("uploadData seq0:", await call("assets", "uploadData", { seq: 0, data: chunk }, 6000));
 
 log("uploadAbort:", await call("assets", "uploadAbort", {}, 6000));
-log("deviceInfo again:", await call("device", "getDeviceInfo", {}, 6000));
+log("deviceInfo again:", await call("core", "getDeviceInfo", {}, 6000));
 
 /* Replay test: the uploader rejects a wrong seq with an error (proving the bytes
  * arrived), or accepts it (proving the OUT path works for the very chunk that was

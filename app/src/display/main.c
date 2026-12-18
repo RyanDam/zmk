@@ -74,20 +74,27 @@ static void display_setup_rotation(void) {
 
 /* LVGL render-loop timing (bench): the UI iteration cost the frame-path stats
  * cannot see. Written here at the lv_task_handler call site, copied into the
- * bench cells by appcpu_psram.c's bench_stats_tick. */
+ * bench cells by appcpu_psram.c's bench_stats_tick -- gated with its only
+ * consumer, the same bench gate the driver's frame stats use. */
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
 volatile uint32_t zmk_lvth_us_last;
 volatile uint32_t zmk_lvth_us_max;
 volatile uint32_t zmk_lvth_n;
+#endif
 
 void display_tick_cb(struct k_work *work) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     uint32_t t0 = k_cycle_get_32();
+#endif
     lv_task_handler();
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
     zmk_lvth_us_last = us;
     if (us > zmk_lvth_us_max) {
         zmk_lvth_us_max = us;
     }
     zmk_lvth_n++;
+#endif
 }
 
 K_WORK_DEFINE(display_tick_work, display_tick_cb);

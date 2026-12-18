@@ -26,7 +26,7 @@ const MAX = Number(arg("max", 24));
 const sp = new SerialPort({ path: port, baudRate: 115200 });
 await new Promise((res, rej) => {
   sp.once("open", res);
-  sp.once("err", rej);
+  sp.once("error", rej);
 });
 const c = await StudioRpc.connect(sp);
 

@@ -32,7 +32,7 @@ extern "C" {
  *
  * Safe from a work item (it sleeps through the reset/sleep-out delays). Leaves
  * the GRAM black: the caller must repaint, e.g. lv_obj_report_style_change(NULL)
- * with the LVGL lock held.
+ * — on the display work queue, the only context allowed to touch LVGL here.
  *
  * @param dev  the display device
  * @param hard escalate with SLPIN before SWRESET, after a soft reset failed

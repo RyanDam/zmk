@@ -234,17 +234,21 @@ static void stats_update(void) {
 }
 
 static void stats_tick(void) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     static uint32_t samples, cycle_sum;
     uint32_t start = k_cycle_get_32();
+#endif
 
     /* 1 Hz redraw cost against the ~61 ms full frame */
     stats_update();
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     cycle_sum += k_cycle_get_32() - start;
     if (++samples >= 600) {
         LOG_INF("stats update avg %u us over %u s",
                 (unsigned int)k_cyc_to_us_floor32(cycle_sum / samples), samples);
         samples = cycle_sum = 0;
     }
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -321,8 +325,10 @@ ZMK_UI_WORK_DEFINE(stats_cfg_work, stats_cfg_work_cb) {
 static int stats_cfg_changed_event_cb(const zmk_event_t *eh) {
     const struct zmk_stats_config_changed *ev = as_zmk_stats_config_changed(eh);
 
-    if (ev) {
-        stats_cfg_layout_dirty = ev->layout_changed;
+    /* Latch, do not assign: a metric-only event landing before
+     * stats_cfg_work drains must not drop a pending layout rebuild. */
+    if (ev != NULL && ev->layout_changed) {
+        stats_cfg_layout_dirty = true;
     }
     zmk_ui_post(&stats_cfg_work);
     return 0;

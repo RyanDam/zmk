@@ -292,17 +292,21 @@ static void clock_update_text(void) {
 }
 
 static void clock_tick(void) {
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     static uint32_t samples, cycle_sum;
     uint32_t start = k_cycle_get_32();
+#endif
 
     /* Label updates must not starve touch; the ~61 ms full repaint is fixed. */
     clock_update_text();
+#if IS_ENABLED(CONFIG_ZMK_TAB1A_APPCPU_PSRAM_LINK)
     cycle_sum += k_cycle_get_32() - start;
     if (++samples >= 600) {
         LOG_INF("clock update avg %u us over %u s",
                 (unsigned int)k_cyc_to_us_floor32(cycle_sum / samples), samples);
         samples = cycle_sum = 0;
     }
+#endif
 }
 
 /* Config changes: settings save, rebuild, tap cycle, RPC seam */

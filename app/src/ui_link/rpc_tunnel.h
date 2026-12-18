@@ -28,7 +28,14 @@
 static inline bool ui_tunnel_request_secured(uint8_t subsystem, uint8_t choice) {
     if (subsystem == zmk_studio_Request_screen_tag) {
         return choice == zmk_screen_Request_set_display_config_tag ||
-               choice == zmk_screen_Request_set_clock_config_tag;
+               choice == zmk_screen_Request_set_clock_config_tag ||
+               /* AMP only: set_time is registered UNSECURED because the
+                * single-image handler is transient (zmk_time_sync, no
+                * persist), but the tunnel answers it locally via
+                * mirror_set_time(), which persists the epoch to settings.
+                * A persisting write is gated like every other one
+                * (screen_subsystem.c: "anything persisted is SECURED"). */
+               choice == zmk_screen_Request_set_time_tag;
     }
     if (subsystem == zmk_studio_Request_theme_tag) {
         return choice == zmk_theme_Request_set_theme_tag;

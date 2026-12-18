@@ -22,6 +22,10 @@ static zmk_time_source_fn external_source;
  * storing a second timestamp, so the advance keeps the same monotonic clock. */
 static int64_t sim_base = CONFIG_ZMK_DISPLAY_CLOCK_EPOCH_S;
 static bool sim_synced;
+/* One writer (Studio RPC thread, zmk_time_sync) vs 1 Hz readers on the
+ * display queue. int64 moves as two 32-bit stores on Xtensa, so the pair
+ * needs a lock or a reader can splice halves of two different epochs. */
+static K_MUTEX_DEFINE(sim_lock);
 
 /* Days since 1970-01-01 -> civil date (inverse of Hinnant's days_from_civil). */
 static void civil_from_days(int32_t z, uint16_t *year, uint8_t *month, uint8_t *day) {
@@ -56,10 +60,15 @@ int64_t zmk_time_now_epoch(bool *synced_out) {
         return epoch;
     }
 
+    k_mutex_lock(&sim_lock, K_FOREVER);
+    int64_t base = sim_base;
+    bool synced = sim_synced;
+    k_mutex_unlock(&sim_lock);
+
     if (synced_out != NULL) {
-        *synced_out = sim_synced;
+        *synced_out = synced;
     }
-    return sim_base + k_uptime_get() / 1000;
+    return base + k_uptime_get() / 1000;
 }
 
 int zmk_time_now(struct zmk_time *out) {
@@ -84,12 +93,16 @@ int zmk_time_now(struct zmk_time *out) {
 }
 
 void zmk_time_sync(int64_t epoch) {
+    k_mutex_lock(&sim_lock, K_FOREVER);
     sim_base = epoch - k_uptime_get() / 1000;
     sim_synced = true;
+    k_mutex_unlock(&sim_lock);
     LOG_INF("time synced to %lld (sim backend re-based)", (long long)epoch);
 }
 
 void zmk_time_mark_unsynced(void) {
+    k_mutex_lock(&sim_lock, K_FOREVER);
     sim_base = CONFIG_ZMK_DISPLAY_CLOCK_EPOCH_S;
     sim_synced = false;
+    k_mutex_unlock(&sim_lock);
 }

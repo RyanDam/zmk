@@ -34,7 +34,7 @@ const name = basename(file).replace(/\.[^.]*$/, "").slice(0, 15);
 let serial = new SerialPort({ path: port, baudRate: 115200 });
 await new Promise((res, rej) => {
   serial.once("open", res);
-  serial.once("err", rej);
+  serial.once("error", rej);
 });
 let rpc = await StudioRpc.connect(serial);
 let notes = 0;
@@ -49,7 +49,7 @@ async function uiChatter() {
   // rate OUT traffic onto a rendering asset, not about which control
   // requests interleave.
   await call("core", "getDeviceInfo", {}, 8000).catch(() => {});
-  await call("assets", "getAssetsState", {}, 8000).catch(() => {});
+  await call("assets", "listAssets", true, 8000).catch(() => {});
 }
 
 let fail = null;

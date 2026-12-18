@@ -305,13 +305,13 @@ int zmk_dynamic_macro_save_changes(void) {
         if (dirty_name_indices[i] == 0) {
             continue;
         }
-        dirty_name_indices[i] = 0;
 
         static char name_setting_name[32];
         snprintf(name_setting_name, sizeof(name_setting_name), DN_BINDING_SETTINGS_KEY, i);
 
         if (macro_names[i][0] == '\0') {
             settings_delete(name_setting_name);
+            dirty_name_indices[i] = 0;
             continue;
         }
 
@@ -320,6 +320,7 @@ int zmk_dynamic_macro_save_changes(void) {
             LOG_ERR("Failed to save name for macro %d. Err code: %d", i, ret);
             return ret;
         }
+        dirty_name_indices[i] = 0;
     }
 
     for (int i = 0; i < DM_COUNT; i++) {

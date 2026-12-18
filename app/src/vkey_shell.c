@@ -105,13 +105,18 @@ static int cmd_bind(const struct shell *sh, size_t argc, char **argv) {
         shell_error(sh, "pos out of range (0..%u)", ZMK_KEYMAP_LEN - 1);
         return -EINVAL;
     }
-    if (zmk_behavior_get_binding(argv[3]) == NULL) {
+    /* The keymap keeps the behavior_dev pointer (set_layer_binding_at_idx
+     * memcpy's the binding). argv points into the shell's command buffer,
+     * which the next command overwrites, so store the device's persistent
+     * name — the same string the Studio RPC path stores. */
+    const struct device *bdev = zmk_behavior_get_binding(argv[3]);
+    if (bdev == NULL) {
         shell_error(sh, "unknown behavior device '%s'", argv[3]);
         return -EINVAL;
     }
 
     struct zmk_behavior_binding binding = {
-        .behavior_dev = argv[3],
+        .behavior_dev = bdev->name,
         .param1 = p1,
         .param2 = p2,
     };
@@ -295,6 +300,11 @@ static int cmd_release(const struct shell *sh, size_t argc, char **argv) {
 
     struct k_work_sync sync;
     k_work_cancel_delayable_sync(&fire_release_dw, &sync);
+    /* A press queued but not yet run would raise its edge after this release
+     * and leave the position stuck down (sysworkq can lag for seconds in the
+     * very wedge scenarios this shell benches). Cancel it (and wait out a
+     * running one) so the release edge is always last. */
+    k_work_cancel_sync(&fire_press_work, &sync);
     if (fire_held) { /* auto-release had not fired: do it ourselves */
         fire_held = false;
         fire_release_ev = fire_edge(fire_held_pos, false);

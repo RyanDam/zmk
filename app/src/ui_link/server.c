@@ -40,10 +40,18 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 static bool client_online;
 
+void zmk_ui_server_report_ready(void); /* defined below */
+
 static void server_rx(uint8_t type, const uint8_t *payload, uint16_t len) {
     switch (type) {
     case UI_T_D_PING:
         ui_send(UI_T_U_PONG, NULL, 0);
+        /* The client's READY is one-shot and can be lost while we are still
+         * booting. Re-announce on the first ping after boot so the client
+         * resyncs even if it never saw our READY. */
+        if (!client_online) {
+            zmk_ui_server_report_ready();
+        }
         if (!client_online) {
             LOG_INF("ui_link: client online");
         }

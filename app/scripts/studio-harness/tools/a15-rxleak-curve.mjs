@@ -30,7 +30,7 @@ for (let i = 0; i < N; i++) {
 const crc = ~c >>> 0;
 
 const sp = new SerialPort({ path: port, baudRate: 115200 });
-await new Promise((res, rej) => { sp.once("open", res); sp.once("err", rej); });
+await new Promise((res, rej) => { sp.once("open", res); sp.once("error", rej); });
 const client = await StudioRpc.connect(sp);
 const call = (sys, type, payload, ms = 15000) => client.call(sys, type, payload, { timeoutMs: ms });
 

@@ -59,7 +59,7 @@ const serial = new SerialPort({ path: port, baudRate: 115200 });
 serial.on("error", () => {});
 await new Promise((res, rej) => {
   serial.once("open", res);
-  serial.once("err", rej);
+  serial.once("error", rej);
 });
 const client = await StudioRpc.connect(serial);
 const call = (sys, type, payload, ms = 15000) =>
@@ -141,7 +141,7 @@ async function rebootCheck() {
     s2.on("error", () => {});
     await new Promise((res, rej) => {
       s2.once("open", res);
-      s2.once("err", rej);
+      s2.once("error", rej);
     });
     const c2 = await StudioRpc.connect(s2);
     await c2.call("core", "getDeviceInfo", {}, { timeoutMs: 15000 });

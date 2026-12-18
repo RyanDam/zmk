@@ -52,7 +52,7 @@ serial.on("error", (e) =>
 );
 await new Promise((res, rej) => {
   serial.once("open", res);
-  serial.once("err", rej);
+  serial.once("error", rej);
 });
 let rpc = await StudioRpc.connect(serial);
 const call = (sub, type, payload, timeoutMs) =>
@@ -68,7 +68,7 @@ async function freshHandleVerdict() {
   try {
     await new Promise((res, rej) => {
       s2.once("open", res);
-      s2.once("err", rej);
+      s2.once("error", rej);
       setTimeout(() => rej(new Error("open timeout")), 5000);
     });
   } catch (e) {
@@ -155,7 +155,7 @@ async function reattach() {
   serial.on("error", () => {});
   await new Promise((res, rej) => {
     serial.once("open", res);
-    serial.once("err", rej);
+    serial.once("error", rej);
     setTimeout(() => rej(new Error("reopen timeout")), 8000);
   });
   rpc = await StudioRpc.connect(serial);

@@ -16,7 +16,7 @@ const port = arg("port", null);
 if (!port) { console.error("error: --port is required"); process.exit(1); }
 
 const sp = new SerialPort({ path: port, baudRate: 115200 });
-await new Promise((res, rej) => { sp.once("open", res); sp.once("err", rej); });
+await new Promise((res, rej) => { sp.once("open", res); sp.once("error", rej); });
 const c = await StudioRpc.connect(sp);
 
 const l = await c.call("assets", "listAssets", true, { timeoutMs: 8000 });

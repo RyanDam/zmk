@@ -35,6 +35,11 @@ struct theme_settings_blob {
 
 static struct zmk_display_theme current_theme;
 
+/* Set by the settings handler when a persisted theme lands in current_theme.
+ * zmk_display_theme_init() runs after settings_load() (main.c) and must not
+ * reseed over it; the Kconfig defaults are only the no-settings fallback. */
+static bool theme_persisted;
+
 static void apply_fn(struct k_work *work);
 
 /* Static: settings load may submit before display init; a NULL handler crashes sysworkq. */
@@ -98,6 +103,7 @@ static int theme_settings_handle_set(const char *key, size_t len, settings_read_
     current_theme.accent = get_color(blob.rgb[3]);
     current_theme.inactive = get_color(blob.rgb[4]);
 
+    theme_persisted = true;
     LOG_INF("display theme loaded from settings");
     theme_schedule_apply();
     return 0;
@@ -163,7 +169,9 @@ void zmk_display_theme_cycle_preset(void) {
 }
 
 int zmk_display_theme_init(void) {
-    theme_from_defaults();
+    if (!theme_persisted) {
+        theme_from_defaults();
+    }
     zmk_display_styles_apply_theme(&current_theme);
     return 0;
 }

@@ -383,12 +383,30 @@ done:
 
 /* GC (compacting rewrite; uploader thread only) */
 
-/* Rewrites every partition blob into a compacted layout, relocating down only
- * where a full sector of head-room separates destination from source, which is
- * what keeps the forward chunk copy safe (writes stay a sector behind the read
- * position, erases never reach unread bytes). Blobs that cannot move safely
- * stay put. The manifest commits LAST, so a failed copy abandons the pass and
- * the live generation still points at untouched blobs. */
+/* A relocation destination may only land in space no live blob occupies.
+ * Commit-last is only safe if a failed copy leaves every byte the OLD manifest
+ * references untouched: the 4 KiB head-room rule protects the copy's read-ahead,
+ * not the old region, so a blob longer than its head-room would overwrite its
+ * own (and a neighbour's) old bytes before the new manifest commits. */
+static bool gc_dest_free(uint32_t start, uint32_t len, const struct zmk_asset_info *list, int n) {
+    uint32_t end = start + len;
+
+    for (int i = 0; i < n; i++) {
+        uint32_t b_end = ROUND_UP(list[i].offset + list[i].len, DATA_SECTOR);
+
+        if (start < b_end && list[i].offset < end) {
+            return false; /* destination touches a live blob's old range */
+        }
+    }
+    return true;
+}
+
+/* Rewrites every partition blob into a compacted layout. A destination may
+ * only land where no live blob's old bytes are (gc_dest_free): the manifest
+ * commits LAST, but a failed copy must still leave every byte the OLD
+ * manifest references intact. Forward chunk copy stays safe because writes
+ * remain a sector behind the read position. Blobs that cannot move safely
+ * stay put. */
 static void gc_run_inline(void) {
     struct zmk_asset_info list[ENTRY_LIST_MAX];
     uint32_t dest[ENTRY_LIST_MAX];
@@ -426,8 +444,8 @@ static void gc_run_inline(void) {
     uint32_t cursor = DATA_SECTOR;
 
     for (i = 0; i < n; i++) {
-        if (cursor + DATA_SECTOR <= list[i].offset) {
-            dest[i] = cursor; /* safe relocation */
+        if (gc_dest_free(cursor, ROUND_UP(list[i].len, DATA_SECTOR), list, n)) {
+            dest[i] = cursor; /* safe relocation: no live byte is touched */
         } else {
             dest[i] = list[i].offset; /* keep in place */
         }

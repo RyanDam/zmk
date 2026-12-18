@@ -320,14 +320,18 @@ if ZMK_DISPLAY_ANIM
 
 config ZMK_DISPLAY_ANIM_BUILTIN
     bool "Ship a built-in default animation in the firmware image"
-    default y
+    # The embedded blob must be licensed/in-house art before product units:
+    # the current animbg.gif is bench art. Product builds opt out by default
+    # until the replacement lands; any image that wants the blank-partition
+    # fallback must set this explicitly.
+    default n
     help
       Embeds app/src/display/assets/animbg.gif in the app image and
       registers it as the built-in "animbg" asset, so a device with a
       blank assets partition still animates (ESP32 flash is mapped;
       the store streams from the image through the normal read seam).
       Partition assets override built-ins by name, so host uploads
-      (a15) keep the last word. ~2 MB of image size. The stock blob
+      (a15) keep the last word. ~0.5 MB of image size. The stock blob
       is bench fan-art — replace it with licensed art before product
       units ship (a12 decision note). Replacement GIFs must be full
       opaque frames (no transparency, no interlacing) — see the

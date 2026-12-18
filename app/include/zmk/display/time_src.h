@@ -9,7 +9,7 @@
  * system uptime, reporting synced = false until something calls
  * zmk_time_sync(). A hardware RTC registers itself with
  * zmk_time_source_set(); the UI never changes. All calls are safe from any
- * thread (plain state, no locking needed at this rate).
+ * thread (the sim backend serializes its 64-bit epoch internally).
  */
 
 #pragma once

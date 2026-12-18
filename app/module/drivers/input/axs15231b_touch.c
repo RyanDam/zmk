@@ -29,6 +29,22 @@
 
 #if IS_ENABLED(CONFIG_LVGL)
 #include <lvgl.h>
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY)
+/* Owned by app/src/display/main.c (declared in app/include/zmk/display.h,
+ * which the module include path does not reach): prototype, not include. */
+struct k_work_q *zmk_display_work_q(void);
+
+/* LVGL here is single-threaded (LV_USE_OS=none, no lv_lock): every LVGL call
+ * must run on the display work queue, like theme.c and the
+ * ZMK_DISPLAY_LISTENER macro do. This work item can run while the display
+ * thread is suspended in lv_task_handler's flush wait, so the repaint
+ * cannot be called inline from the touch workqueue. */
+static void axs_touch_repaint_cb(struct k_work *work) {
+    ARG_UNUSED(work);
+    lv_obj_report_style_change(NULL);
+}
+K_WORK_DEFINE(axs_touch_repaint_work, axs_touch_repaint_cb);
+#endif /* CONFIG_ZMK_DISPLAY */
 #endif
 
 LOG_MODULE_REGISTER(axs15231b_touch, CONFIG_INPUT_LOG_LEVEL);
@@ -42,11 +58,20 @@ LOG_MODULE_REGISTER(axs15231b_touch, CONFIG_INPUT_LOG_LEVEL);
 /* The panel reports at most two touch points per frame. */
 #define AXS_TOUCH_MAX_POINTS 2
 
-/* Freeze watchdog: N identical implausible replies in a row (~2 s at the
- * 10 ms poll). N is long on purpose: at 10 ms we outrun the ~50 Hz engine, so
- * consecutive polls legitimately see the same live frame in pairs. Soft SWRESET
- * first, then hard (SLPIN + SWRESET), with a cap so a dead chip cannot loop. */
-#define FREEZE_SAME_FRAMES 200
+/* Freeze watchdog. Two streaks, two thresholds:
+ * - same_count: byte-identical replies. The engine's frame-counter bytes
+ *   freeze during a motionless hold (see PRESS_FRESH_MS), so identical
+ *   frames while touched are ALSO the normal stationary-contact signature;
+ *   frame identity alone cannot separate a hold from a latched engine.
+ *   1500 (~15 s at the 10 ms poll) exceeds plausible intentional holds
+ *   (reading, long-press on the on-screen grid) while still bounding latch
+ *   recovery. Re-measure a real 15 s hold before tightening.
+ * - dead_frames: glitch frames (implausible point count) at full rate are
+ *   unambiguous garbage; 200 (~2 s) keeps that detection fast.
+ * Soft SWRESET first, then hard (SLPIN + SWRESET), with a cap so a dead
+ * chip cannot loop. */
+#define FREEZE_SAME_FRAMES 1500
+#define FREEZE_DEAD_FRAMES 200
 #define FREEZE_SOFT_TRIES 2
 #define FREEZE_RECOVERY_MAX 4
 /* A freeze this far from the last one restarts the recovery budget: the cap
@@ -221,7 +246,7 @@ static void axs15231b_touch_process(const struct device *dev) {
     }
 
     if (!data->recovering &&
-        (data->same_count >= FREEZE_SAME_FRAMES || data->dead_frames >= FREEZE_SAME_FRAMES)) {
+        (data->same_count >= FREEZE_SAME_FRAMES || data->dead_frames >= FREEZE_DEAD_FRAMES)) {
         data->recovering = true;
 
         /* The freshness timer should have released this ~1.3 s earlier. */
@@ -288,11 +313,11 @@ static void axs15231b_touch_recover(const struct device *dev, bool hard) {
     if (err) {
         LOG_ERR("panel recovery failed: %d", err);
     }
-#if IS_ENABLED(CONFIG_LVGL)
+#if IS_ENABLED(CONFIG_LVGL) && IS_ENABLED(CONFIG_ZMK_DISPLAY)
     else {
         /* Recovery left the GRAM black while LVGL still believes it is painted:
          * dirty every styled object so the UI repaints within 10 ms. */
-        lv_obj_report_style_change(NULL);
+        k_work_submit_to_queue(zmk_display_work_q(), &axs_touch_repaint_work);
     }
 #endif
 #else
@@ -352,7 +377,7 @@ void zmk_axs15231b_touch_status(bool *frozen, unsigned int *same, unsigned int *
                                 unsigned int *recoveries, uint8_t frame[8]) {
     const struct axs15231b_touch_data *data = AXS15231B_TOUCH_DATA;
 
-    *frozen = data->same_count >= FREEZE_SAME_FRAMES || data->dead_frames >= FREEZE_SAME_FRAMES;
+    *frozen = data->same_count >= FREEZE_SAME_FRAMES || data->dead_frames >= FREEZE_DEAD_FRAMES;
     *same = data->same_count;
     *stale = data->stale_releases;
     *recoveries = data->recoveries;

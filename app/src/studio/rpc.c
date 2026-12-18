@@ -402,7 +402,13 @@ int zmk_studio_send_response_payload(const uint8_t *payload, size_t len) {
     pb_ostream_t stream = pb_ostream_for_tx_buf(user_data);
 
     uint8_t framing_byte = FRAMING_SOF;
-    ring_buf_put(&rpc_tx_buf, &framing_byte, 1);
+    if (ring_buf_put(&rpc_tx_buf, &framing_byte, 1) != 1) {
+        /* TX ring full: a frame without its SOF desyncs the host's framing
+         * state machine. Drop the whole frame rather than emit a malformed
+         * one; the caller reports the relay failure. */
+        ret = -EIO;
+        goto payload_exit;
+    }
     selected_transport->tx_notify(&rpc_tx_buf, 1, false, user_data);
 
     if (!rpc_tx_buffer_write(&stream, payload, len)) {
@@ -410,7 +416,11 @@ int zmk_studio_send_response_payload(const uint8_t *payload, size_t len) {
     }
 
     framing_byte = FRAMING_EOF;
-    ring_buf_put(&rpc_tx_buf, &framing_byte, 1);
+    if (ring_buf_put(&rpc_tx_buf, &framing_byte, 1) != 1) {
+        /* Payload is out but unterminated: the host resyncs on the next SOF,
+         * but report that this reply may not have landed. */
+        ret = -EIO;
+    }
     selected_transport->tx_notify(&rpc_tx_buf, 1, true, user_data);
 
 payload_exit:

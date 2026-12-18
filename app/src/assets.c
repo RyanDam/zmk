@@ -97,6 +97,7 @@ static bool legacy_image;
 static atomic_t quiesce_req;    /* requester wants playback parked   */
 static atomic_t quiesce_active; /* anim parked and acked             */
 static struct k_sem quiesce_ack;
+static struct k_mutex quiesce_lock; /* serialises ack vs timeout */
 
 static int read_at(uint32_t off, void *buf, uint32_t len) {
     if (off > assets_size || len > assets_size - off) {
@@ -331,7 +332,8 @@ static int probe_locked(void) {
         if (e->offset < manifest_end || e->len == 0 || e->offset > assets_size ||
             e->len > assets_size - e->offset || e->kind > ZMK_ASSET_LOTTIE ||
             strnlen(e->name, sizeof(e->name)) >= sizeof(e->name)) {
-            LOG_WRN("asset '%s' out of bounds - skipped", e->name);
+            LOG_WRN("asset '%.*s' out of bounds - skipped", (int)strnlen(e->name, sizeof(e->name)),
+                    e->name);
             continue;
         }
 
@@ -649,7 +651,14 @@ int zmk_assets_request_quiesce(int timeout_ms) {
     atomic_set(&quiesce_req, 1);
     raise_zmk_assets_changed((struct zmk_assets_changed){.reason = ZMK_ASSETS_QUIESCE});
     if (k_sem_take(&quiesce_ack, K_MSEC(timeout_ms)) != 0) {
+        /* A late ack may be mid-handshake: serialise against it so it cannot
+         * stick quiesce_active=1 (wedge the store read-only) nor false-ack the
+         * next round with a stale sem count. */
+        k_mutex_lock(&quiesce_lock, K_FOREVER);
         atomic_set(&quiesce_req, 0);
+        atomic_set(&quiesce_active, 0);
+        k_sem_reset(&quiesce_ack);
+        k_mutex_unlock(&quiesce_lock);
         return -ETIMEDOUT;
     }
     return 0;
@@ -670,13 +679,17 @@ bool zmk_assets_quiesced(void) {
 /* Display-thread ack after closing every player. @retval false means the
  * requester timed out and the caller must not stay parked. */
 bool zmk_assets_quiesce_ack(void) {
-    if (atomic_get(&quiesce_req) == 0) {
-        return false; /* stale: the GC gave up before we parked */
+    k_mutex_lock(&quiesce_lock, K_FOREVER);
+    bool ack = atomic_get(&quiesce_req) != 0;
+
+    if (ack) {
+        atomic_set(&quiesce_req, 0);
+        atomic_set(&quiesce_active, 1);
+        k_sem_give(&quiesce_ack); /* under the lock: a concurrent timeout's
+                                   * reset always lands after this ack */
     }
-    atomic_set(&quiesce_req, 0);
-    atomic_set(&quiesce_active, 1);
-    k_sem_give(&quiesce_ack);
-    return true;
+    k_mutex_unlock(&quiesce_lock);
+    return ack;
 }
 
 /* After the flash driver, before the display work queue first renders. Display
@@ -685,6 +698,7 @@ bool zmk_assets_quiesce_ack(void) {
 static int assets_init_hook(void) {
     k_mutex_init(&table_lock);
     k_mutex_init(&commit_lock);
+    k_mutex_init(&quiesce_lock);
     k_sem_init(&quiesce_ack, 0, 1);
     (void)assets_rebuild();
     return 0; /* never blocks boot: fallback is the static theme */

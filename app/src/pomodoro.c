@@ -156,10 +156,17 @@ static void engine_tick(struct k_work *work) {
     }
 
     bool ended = state.state == ZMK_POMO_STATE_IDLE;
+    /* Flip the blank lock under the same lock as the state: a
+     * zmk_pomo_start() landing between the unlock and the release would see
+     * blank_locked still set (its take a no-op) and then have this release
+     * drop the new session's lock. zmk_display_blank_lock/unlock are
+     * atomic + work-submit only, safe under the spinlock. */
+    if (ended) {
+        blank_lock_release();
+    }
     k_spin_unlock(&state_lock, key);
 
     if (ended) {
-        blank_lock_release();
         k_timer_stop(&engine_timer);
     }
     if (notify_kind < ZMK_NOTIFY_KIND_COUNT) {
@@ -184,6 +191,7 @@ int zmk_pomo_start(void) {
         state.phase_total_s = config.work_s;
         state.phase_start_ms = t;
         state.deadline_ms = t + (int64_t)config.work_s * MSEC_PER_SEC;
+        blank_lock_take(); /* under state_lock: pairs with the IDLE check */
         k_timer_start(&engine_timer, K_MSEC(ENGINE_TICK_MS), K_MSEC(ENGINE_TICK_MS));
         LOG_INF("session started: %u sets, work %u s, rest %u s", config.sets, config.work_s,
                 config.rest_s);
@@ -191,7 +199,6 @@ int zmk_pomo_start(void) {
     k_spin_unlock(&state_lock, key);
 
     if (ret == 0) {
-        blank_lock_take();
         raise_state_event();
     }
     return ret;
@@ -244,11 +251,13 @@ int zmk_pomo_cancel(void) {
 
     state.state = ZMK_POMO_STATE_IDLE;
     state.paused = false;
+    if (was_running) {
+        blank_lock_release(); /* under state_lock: pairs with the state flip */
+    }
     k_timer_stop(&engine_timer);
     k_spin_unlock(&state_lock, key);
 
     if (was_running) {
-        blank_lock_release();
         announce(ZMK_NOTIFY_POMO_CANCELLED);
         raise_state_event();
         LOG_INF("session cancelled");
